@@ -1027,6 +1027,10 @@ function renderMain() {
   if (state.tab === "guia") { renderGuide(main); return; }
   if (state.tab === "progresso") { renderProgress(main); return; }
   const w = PLAN.find(p => p.id === state.tab);
+  if (!w) { // aba de um treino que mudou de id (ex.: plano sincronizado de outro aparelho): volta para o treino do dia
+    const dw = dayWorkout(todayISO(), strengthDay(todayISO())); state.tab = dw ? dw.id : "guia";
+    history.replaceState(null, "", "#" + state.tab); renderTabs(); renderMain(); return;
+  }
   const head = document.createElement("div"); head.className = "wk-head";
   const h2 = document.createElement("h2"); h2.textContent = w.name;
   const p = document.createElement("p"); p.textContent = w.focus && !fNm(w.name).includes(fNm(w.focus.replace(/\.$/, ""))) ? w.focus : "";
@@ -1738,15 +1742,15 @@ function loadFPlan() {
     if (fplan.src) fplan.src = "app"; if (fplan.from) fplan.from = "legado"; fplan.upd = Date.now();
     try { localStorage.setItem(FPLAN_KEY, JSON.stringify(fplan)); } catch (e) {}
   }
-  /* O "Sábado opcional" do plano que vinha no app continua no plano, sem dia da semana: vira "Ombros e braços", treino extra
-     fora da sequência. Os registros são pelos exercícios, que não mudam, então o histórico continua. Ele chegou a ficar
-     escondido (off) por engano numa versão anterior; aqui volta. O id muda para essa versão anterior não esconder de novo. */
-  const sab = fplan.workouts.filter(w => w.id === "sabado");
+  /* O "Sábado opcional" do plano que vinha no app continua no plano, sem dia da semana: vira "Reforço", treino extra
+     fora da sequência. Os registros são pelos exercícios, que não mudam, então o histórico continua. (Ele chegou a ficar
+     escondido por engano e depois a se chamar "Ombros e braços"; aqui fica com o nome que você escolheu.) */
+  const sab = fplan.workouts.filter(w => w.id === "sabado" || (w.id === "ombros-bracos" && w.name === "Ombros e braços"));
   if (sab.length) {
     sab.forEach(w => {
-      delete w.off; w.id = "ombros-bracos"; w.days = []; w.day = ""; w.optional = true;
-      if (/s[aá]bado/i.test(w.name || "")) w.name = "Ombros e braços";
-      if (/s[aá]bado/i.test(w.short || "")) w.short = "Ombros/Braços";
+      delete w.off; w.id = "reforco"; w.days = []; w.day = ""; w.optional = true;
+      if (/s[aá]bado|^ombros e bra/i.test(w.name || "")) w.name = "Reforço";
+      if (/s[aá]bado|^ombros\/bra/i.test(w.short || "")) w.short = "Reforço";
     });
     fplan.upd = Date.now(); try { localStorage.setItem(FPLAN_KEY, JSON.stringify(fplan)); } catch (e) {}
   }
@@ -3445,7 +3449,7 @@ function strengthDay(iso) {
    - Dia com exercícios anotados: vale o treino que você fez (o que tem mais exercícios anotados naquele dia).
    - Dia marcado como treino no calendário, sem anotação: o próximo da sequência depois do último treino que você fez.
      Nos dias à frente, a sequência anda um treino a cada dia marcado no caminho.
-   - Treino opcional (extra, como Ombros e braços) fica fora da sequência: tem aba própria e dá para fazer em qualquer dia. */
+   - Treino opcional (extra, como o Reforço) fica fora da sequência: tem aba própria e dá para fazer em qualquer dia. */
 function fRotation() { const fx = PLAN.filter(w => !w.optional); return fx.length ? fx : PLAN.slice(); }
 function dayWorkoutDone(iso) {
   const e = (state.logs[iso] && state.logs[iso].e) || {}; if (!Object.keys(e).length) return null;

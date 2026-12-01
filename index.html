@@ -5479,7 +5479,9 @@ const ESS = [["necessario", "Necessário"], ["substituivel", "Substituível"], [
 const FREQ = [["recorrente", "Recorrente"], ["esporadico", "Esporádico"]];
 const NAT = [["fixo", "Fixo"], ["variavel", "Variável"]];
 const KIND_OUT = [["gasto", "Gasto"], ["investimento", "Aporte em investimento"], ["transferencia", "Transferência entre contas"], ["pag_emprestimo", "Pagamento de empréstimo"]];
-const KIND_IN = [["receita", "Receita"], ["transferencia", "Transferência entre contas"], ["emprestimo", "Empréstimo recebido"]];
+const KIND_IN = [["receita", "Receita"], ["estorno", "Estorno / reembolso"], ["transferencia", "Transferência entre contas"], ["emprestimo", "Empréstimo recebido"]];
+// gasto e estorno levam item, categoria e as três classificações (o estorno usa as da compra devolvida)
+const isGastoKind = k => k === "gasto" || k === "estorno";
 const LOAN_KINDS = ["emprestimo", "pag_emprestimo"];
 const ESS_COLOR = { necessario: "var(--good)", substituivel: "var(--accent)", superfluo: "var(--warn)", luxo: "var(--bad)" };
 const LABEL = Object.fromEntries([...ESS, ...FREQ, ...NAT, ...KIND_OUT, ...KIND_IN, ["rateio", "Rateio"]]);
@@ -5562,8 +5564,11 @@ function splitOk(d) {
   return d.split.every(p => p.amount > 0 && isComplete({ dir: d.dir, kind: p.kind, cat: (p.cat || "").trim(), item: p.item, ess: p.ess, freq: p.freq, nat: p.nat }));
 }
 // cada parte de um rateio classificado vira um "lançamento" próprio nos relatórios
+/* Estorno / reembolso: entrada que devolve uma compra. Não é receita: nos relatórios ele entra como gasto negativo,
+   com a categoria e as classificações da compra, e abate o gasto dela (ex.: Uber R$ 9,85 com estorno de R$ 0,99 = R$ 8,86). */
 function txParts(t) {
   if (t.status === "done" && t.kind === "pag_emprestimo") return loanParts(t);
+  if (t.status === "done" && t.kind === "estorno" && !isSplit(t)) return [Object.assign({}, t, { kind: "gasto", amount: -t.amount, refund: true })];
   if (t.status !== "done" || !isSplit(t)) return [t];
   return t.split.map((p, i) => Object.assign({}, t, { kind: p.kind, cat: p.cat, item: p.item, ess: p.ess, freq: p.freq, nat: p.nat, amount: p.amount, split: undefined, part: i }));
 }
@@ -5614,7 +5619,7 @@ function isComplete(t) {
   if (t.kind === "emprestimo") return t.dir === "in";
   if (t.kind === "pag_emprestimo") return t.dir === "out" && t.loan != null && typeof t.juros === "number" && t.juros >= 0 && t.juros <= t.amount + 0.001 && !!(t.ess && t.freq && t.nat);
   if (!t.cat || !t.kind) return false;
-  if (t.dir === "out" && t.kind === "gasto") return !!(t.ess && t.freq && t.nat && (t.item || "").trim());
+  if ((t.dir === "out" && t.kind === "gasto") || t.kind === "estorno") return !!(t.ess && t.freq && t.nat && (t.item || "").trim());
   return true;
 }
 
@@ -5744,10 +5749,11 @@ function monthAgg(k) {
     else if (t.kind === "investimento") a.aportes += t.amount;
     else if (t.kind === "gasto") {
       a.gastos += t.amount;
-      a.byCat[t.cat] = (a.byCat[t.cat] || 0) + t.amount; a.catCount[t.cat] = (a.catCount[t.cat] || 0) + 1;
-      a.catNat[t.cat] = t.nat;
+      const one = t.refund ? 0 : 1; // estorno abate o valor, mas não é mais uma compra
+      a.byCat[t.cat] = (a.byCat[t.cat] || 0) + t.amount; a.catCount[t.cat] = (a.catCount[t.cat] || 0) + one;
+      if (!t.refund || !a.catNat[t.cat]) a.catNat[t.cat] = t.nat;
       const ce = a.byCatEss[t.ess] = a.byCatEss[t.ess] || {}, cn = a.catCountEss[t.ess] = a.catCountEss[t.ess] || {};
-      ce[t.cat] = (ce[t.cat] || 0) + t.amount; cn[t.cat] = (cn[t.cat] || 0) + 1;
+      ce[t.cat] = (ce[t.cat] || 0) + t.amount; cn[t.cat] = (cn[t.cat] || 0) + one;
       a.byEss[t.ess] = (a.byEss[t.ess] || 0) + t.amount; a.byFreq[t.freq] = (a.byFreq[t.freq] || 0) + t.amount; a.byNat[t.nat] = (a.byNat[t.nat] || 0) + t.amount;
       const d = Number(t.date.slice(8, 10)); a.daily[d] = (a.daily[d] || 0) + t.amount;
     }
@@ -6274,9 +6280,9 @@ function sugSection(sug) {
       const line = el("p", "sug-cls");
       if (edited) line.append(el("span", "mini sug-ed", drafts[t.id].ct ? "Cortana" : "Editado"), " ");
       if (r.split) line.append(el("b", null, "Rateio"), " · " + r.split.map(p => (p.item || p.cat) + " " + brl(p.amount)).join(" + "));
-      else line.append(el("b", null, LABEL[r.kind] || r.kind), " · " + (r.kind === "receita" ? "Origem: " : "Categoria: ") + r.cat + (r.kind === "gasto" && r.item ? " · Item: " + r.item : ""));
+      else line.append(el("b", null, LABEL[r.kind] || r.kind), " · " + (r.kind === "receita" ? "Origem: " : "Categoria: ") + r.cat + (isGastoKind(r.kind) && r.item ? " · Item: " + r.item : ""));
       row.appendChild(line);
-      if (!r.split && r.kind === "gasto") { const ch = el("div", "tx-chips"); ch.append(el("span", "mini ess-" + r.ess, LABEL[r.ess] || ""), el("span", "mini", LABEL[r.freq] || ""), el("span", "mini", LABEL[r.nat] || "")); row.appendChild(ch); }
+      if (!r.split && isGastoKind(r.kind)) { const ch = el("div", "tx-chips"); ch.append(el("span", "mini ess-" + r.ess, LABEL[r.ess] || ""), el("span", "mini", LABEL[r.freq] || ""), el("span", "mini", LABEL[r.nat] || "")); row.appendChild(ch); }
     }
     const act = el("div", "sug-act");
     const ed = el("button", "linkbtn", editing ? "Fechar edição" : "Editar"); ed.type = "button"; ed.id = "sug-ed-" + t.id;
@@ -6322,6 +6328,7 @@ function txRow(t, pending) {
       else {
       chips.appendChild(el("span", "mini", t.cat));
       if (t.kind === "gasto") chips.appendChild(el("span", "mini ess-" + t.ess, LABEL[t.ess]));
+      else if (t.kind === "estorno") { const o = t.ref && fin.tx.find(x => x.id === t.ref); chips.appendChild(el("span", "mini", "Estorno" + (o ? " de " + o.desc + " " + fmtDate(o.date) : ""))); }
       else chips.appendChild(el("span", "mini", LABEL[t.kind]));
       }
     }
@@ -6346,7 +6353,8 @@ function chipGroup(label, opts, value, onPick, idp) {
 
 // campos próprios do empréstimo (e limpeza deles quando o tipo muda)
 function loanSave(d) {
-  const r = v => Math.round(v * 100) / 100, none = { loan: undefined, juros: undefined, jurosManual: undefined, loanTotal: undefined };
+  const r = v => Math.round(v * 100) / 100, none = { loan: undefined, juros: undefined, jurosManual: undefined, loanTotal: undefined, ref: undefined };
+  if (d.kind === "estorno") return Object.assign(none, { ref: d.ref || undefined }); // compra devolvida (só para mostrar)
   if (d.kind === "emprestimo") return Object.assign(none, { cat: (d.cat || "").trim() || "Empréstimo", item: "", loanTotal: d.loanTotal > 0 ? r(d.loanTotal) : undefined });
   if (d.kind === "pag_emprestimo") return Object.assign(none, { cat: "Empréstimo", item: "Juros do empréstimo", ess: d.ess, freq: d.freq, nat: d.nat, loan: d.loan || "", juros: r(d.juros), jurosManual: d.jurosManual || undefined });
   return none;
@@ -6402,6 +6410,23 @@ function loanEditor(box, d, t, draw, upd) {
   box.appendChild(chipGroup("Natureza", NAT, d.nat, v => { d.nat = v; draw(); }, "n-" + t.id));
 }
 // opts.draft: não classifica na hora; devolve os campos em opts.onSave (revisão das sugestões)
+/* Compras que o estorno pode ter devolvido: até 90 dias antes (ou 3 depois), com valor pelo menos igual ao do estorno,
+   classificadas como gasto (ou pendentes com sugestão de gasto). Primeiro as da mesma origem, depois as de data mais perto. */
+function refundCands(t) {
+  const k = ruleKey(t.desc), hd = ruleHead(k) || k, out = [];
+  fin.tx.forEach(x => {
+    if (x.dir !== "out" || x.date > addDaysISO(t.date, 3) || x.date < addDaysISO(t.date, -90)) return;
+    let f = null;
+    if (x.status === "done") {
+      if (x.kind === "gasto") f = x;
+      else if (isSplit(x)) { const pp = x.split.find(p => p.kind === "gasto" && p.amount >= t.amount - 0.005); if (pp) f = Object.assign({}, x, pp); }
+    } else { const sg = suggestFor(x); if (sg && sg.kind === "gasto" && !sg.split) f = Object.assign({}, x, pickAll(sg)); }
+    if (!f || !f.cat || !(f.amount >= t.amount - 0.005)) return;
+    const xk = ruleKey(x.desc);
+    out.push({ x, f, same: xk === k || (ruleHead(xk) || xk) === hd ? 1 : 0, gap: Math.abs(daysBetween(x.date, t.date)) });
+  });
+  return out.sort((a, b) => (b.same - a.same) || (a.gap - b.gap)).slice(0, 6);
+}
 function txEditor(t, opts) {
   const draft = !!(opts && opts.draft);
   const d = Object.assign({}, t);
@@ -6439,12 +6464,29 @@ function txEditor(t, opts) {
       box.appendChild(chipGroup("Tipo de lançamento", kinds, d.kind, v => { d.kind = v; draw(); }, "k-" + t.id));
       if (LOAN_KINDS.includes(d.kind)) loanEditor(box, d, t, draw, () => upd());
       else {
+      if (d.kind === "estorno") {
+        const cs = refundCands(t), g = el("div", "cg"); g.id = "ref-box-" + t.id;
+        g.appendChild(el("span", "field-l", "Qual compra foi devolvida?"));
+        if (cs.length) {
+          const row = el("div", "chips");
+          cs.forEach(c => {
+            const b = el("button", "gchip", c.x.desc + " · " + fmtDate(c.x.date) + " · " + brl(c.f.amount) + " · " + c.f.cat); b.type = "button"; b.id = "ref-" + t.id + "-" + c.x.id;
+            b.setAttribute("aria-pressed", String(d.ref === c.x.id));
+            b.addEventListener("click", () => { Object.assign(d, { ref: c.x.id, item: c.f.item || c.f.cat, cat: c.f.cat, ess: c.f.ess, freq: c.f.freq, nat: c.f.nat }); draw(); });
+            row.appendChild(b);
+          });
+          g.appendChild(row);
+        }
+        g.appendChild(el("p", "note muted", (cs.length ? "Tocar numa compra preenche os campos com os dela. Se não estiver na lista, preencha" : "Nenhuma compra parecida nos últimos 90 dias. Preencha") + " com o item, a categoria e as classificações da compra: o estorno não conta como receita, ele abate o gasto dela."));
+        box.appendChild(g);
+      }
       const grid = el("div", "inputs two");
       const fld = (k, label, ph, list) => { const f = el("div", "field"); const l = el("label", null, label); l.htmlFor = "f-" + k + "-" + t.id; const i = el("input"); i.id = "f-" + k + "-" + t.id; i.value = d[k] || ""; i.placeholder = ph; if (list) i.setAttribute("list", list); i.addEventListener("input", () => { d[k] = i.value; upd(); }); f.append(l, i); grid.appendChild(f); };
       if (d.kind === "gasto") fld("item", "O que foi comprado", "Ex.: compras da semana");
-      fld("cat", d.kind === "receita" ? "Origem" : "Categoria", d.kind === "receita" ? "Ex.: Salário" : "Ex.: Mercado", "cat-list");
+      if (d.kind === "estorno") fld("item", "O que foi devolvido", "Ex.: corrida de Uber");
+      fld("cat", d.kind === "receita" ? "Origem" : d.kind === "estorno" ? "Categoria da compra" : "Categoria", d.kind === "receita" ? "Ex.: Salário" : d.kind === "estorno" ? "Ex.: Transporte" : "Ex.: Mercado", "cat-list");
       box.appendChild(grid);
-      if (d.kind === "gasto") {
+      if (isGastoKind(d.kind)) {
         box.appendChild(chipGroup("Essencialidade", ESS, d.ess, v => { d.ess = v; draw(); }, "e-" + t.id));
         box.appendChild(chipGroup("Frequência", FREQ, d.freq, v => { d.freq = v; draw(); }, "fq-" + t.id));
         box.appendChild(chipGroup("Natureza", NAT, d.nat, v => { d.nat = v; draw(); }, "n-" + t.id));
@@ -6453,10 +6495,10 @@ function txEditor(t, opts) {
       rr.appendChild(el("span", "note muted", "Esse valor juntou várias compras?"));
       const rb = el("button", "btn ghost", "Ratear em várias classificações"); rb.type = "button"; rb.id = "rat-" + t.id;
       rb.addEventListener("click", () => {
-        d.split = [{ amount: null, kind: d.kind, cat: d.cat || "", item: d.item || "", ess: d.ess || null, freq: d.freq || null, nat: d.nat || null }, { amount: null, kind: defKind }];
+        d.split = [{ amount: null, kind: d.kind === "estorno" ? defKind : d.kind, cat: d.cat || "", item: d.item || "", ess: d.ess || null, freq: d.freq || null, nat: d.nat || null }, { amount: null, kind: defKind }];
         draw(); const f = document.getElementById("f-amount-" + t.id + "-0"); if (f) f.focus();
       });
-      rr.appendChild(rb); box.appendChild(rr);
+      rr.appendChild(rb); if (d.kind !== "estorno") box.appendChild(rr);
       }
     } else {
       box.appendChild(el("p", "note muted", sugSplit
@@ -6468,7 +6510,7 @@ function txEditor(t, opts) {
         const hd = el("div", "rat-head"); hd.appendChild(el("span", "rat-n", "Parte " + (i + 1)));
         if (d.split.length > 2) { const rm = el("button", "linkbtn", "Remover parte"); rm.type = "button"; rm.id = "rat-rm-" + idp; rm.addEventListener("click", () => { d.split.splice(i, 1); draw(); }); hd.appendChild(rm); }
         sec.appendChild(hd);
-        sec.appendChild(chipGroup("Tipo", kinds.filter(([k]) => !LOAN_KINDS.includes(k)), p.kind || defKind, v => { p.kind = v; draw(); }, "k-" + idp));
+        sec.appendChild(chipGroup("Tipo", kinds.filter(([k]) => !LOAN_KINDS.includes(k) && k !== "estorno"), p.kind || defKind, v => { p.kind = v; draw(); }, "k-" + idp));
         const grid = el("div", "inputs two");
         const fld = (k, label, ph, list) => {
           const f = el("div", "field" + (k === "item" ? " span2" : "")); const l = el("label", null, label); l.htmlFor = "f-" + k + "-" + idp; const inp = el("input"); inp.id = "f-" + k + "-" + idp; inp.placeholder = ph;
@@ -6512,7 +6554,7 @@ function txEditor(t, opts) {
         fillBtn.disabled = cents(rem) === 0 || !(((d.split[d.split.length - 1].amount || 0) + rem) > 0);
         hint.textContent = ok ? "" : cents(rem) !== 0 ? (cents(rem) > 0 ? "Distribua o valor todo: ainda falta " + brl(rem) + "." : "As partes passam do total em " + brl(-rem) + ".") : "Preencha valor, categoria e as classificações de cada parte.";
       } else if (d.fxPending) hint.textContent = "Digite o valor em reais que aparece na fatura.";
-      else hint.textContent = ok ? "" : d.kind === "pag_emprestimo" ? "Escolha o empréstimo, confira os juros e marque as três classificações dos juros." : (d.kind === "gasto" ? "Preencha o que foi comprado, a categoria e as três classificações." : "Preencha a " + (d.kind === "receita" ? "origem." : "categoria."));
+      else hint.textContent = ok ? "" : d.kind === "pag_emprestimo" ? "Escolha o empréstimo, confira os juros e marque as três classificações dos juros." : (d.kind === "gasto" ? "Preencha o que foi comprado, a categoria e as três classificações." : d.kind === "estorno" ? "Escolha a compra devolvida ou preencha o item, a categoria e as três classificações dela." : "Preencha a " + (d.kind === "receita" ? "origem." : "categoria."));
     }
     sv.addEventListener("click", () => {
       if (!isComplete(d)) return;
@@ -6523,7 +6565,7 @@ function txEditor(t, opts) {
           fields = { kind: "rateio", cat: "Rateio", item: parts.map(p => p.item || p.cat).join(" + "), ess: null, freq: null, nat: null, split: parts };
         } else {
           fields = { kind: d.kind, cat: (d.cat || "").trim(), item: (d.item || "").trim(), split: undefined };
-          if (d.kind === "gasto") Object.assign(fields, { ess: d.ess, freq: d.freq, nat: d.nat }); else Object.assign(fields, { ess: null, freq: null, nat: null });
+          if (isGastoKind(d.kind)) Object.assign(fields, { ess: d.ess, freq: d.freq, nat: d.nat }); else Object.assign(fields, { ess: null, freq: null, nat: null });
         }
         Object.assign(fields, loanSave(fields.split ? {} : d));
         opts.onSave(fields, t.cur && cents(d.amount) !== cents(t.amount) ? d.amount : null);
@@ -6539,10 +6581,10 @@ function txEditor(t, opts) {
         if (cb && cb.checked) same.forEach(x => { Object.assign(x, fields, { split: scaleSplit(parts, x.amount), status: "done" }); learnRule(x); });
       } else {
         fields = { kind: d.kind, cat: (d.cat || "").trim(), item: (d.item || "").trim(), split: undefined };
-        if (d.kind === "gasto") Object.assign(fields, { ess: d.ess, freq: d.freq, nat: d.nat }); else Object.assign(fields, { ess: null, freq: null, nat: null });
+        if (isGastoKind(d.kind)) Object.assign(fields, { ess: d.ess, freq: d.freq, nat: d.nat }); else Object.assign(fields, { ess: null, freq: null, nat: null });
         Object.assign(fields, loanSave(d));
         Object.assign(t, fields, { status: "done" }); learnRule(t);
-        if (cb && cb.checked) same.forEach(x => { Object.assign(x, fields, { status: "done" }); learnRule(x); });
+        if (cb && cb.checked) same.forEach(x => { Object.assign(x, fields, { status: "done", ref: undefined }); learnRule(x); });
       }
       finUI.open = null; saveFin(); renderFin();
     });
@@ -6582,7 +6624,7 @@ function renderClassificados(main) {
   const nq = normTxt(finUI.q);
   const list = done.filter(t => (!finUI.cmonth || monthKey(t.date) === finUI.cmonth) && (!nq || normTxt(t.desc + " " + (t.item || "") + " " + t.cat + (isSplit(t) ? " " + t.split.map(p => (p.item || "") + " " + p.cat).join(" ") : "")).indexOf(nq) > -1)).sort((a, b) => a.date < b.date ? 1 : -1);
   if (!list.length) { main.appendChild(el("p", "note muted", "Nenhum lançamento encontrado.")); return; }
-  const tot = list.reduce((s, t) => s + txParts(t).reduce((a, x) => a + (x.dir === "out" && x.kind === "gasto" ? x.amount : 0), 0), 0);
+  const tot = list.reduce((s, t) => s + txParts(t).reduce((a, x) => a + (x.kind === "gasto" && (x.dir === "out" || x.refund) ? x.amount : 0), 0), 0);
   main.appendChild(el("p", "note muted", list.length + " lançamento(s) · " + brl(tot) + " em gastos"));
   const box = el("div", "txlist"); list.slice(0, 300).forEach(t => box.appendChild(txRow(t, false))); main.appendChild(box);
 }
@@ -6712,7 +6754,7 @@ function catSpend(k, lim) {
 function catLateMonthly(k, kp, lim) {
   const out = {}; if (!lim) return out;
   const origin = t => { const rk = ruleKey(t.desc); return ruleHead(rk) || rk; };
-  const flat = finFlat().filter(t => t.status === "done" && t.kind === "gasto");
+  const flat = finFlat().filter(t => t.status === "done" && t.kind === "gasto" && !t.refund);
   const paidNow = new Set(flat.filter(t => monthKey(t.date) === k && +t.date.slice(8, 10) <= lim).map(t => t.cat + "|" + origin(t)));
   const prev = flat.filter(t => monthKey(t.date) === kp), cnt = {};
   prev.forEach(t => { const o = t.cat + "|" + origin(t); cnt[o] = (cnt[o] || 0) + 1; });
@@ -11037,7 +11079,7 @@ function ctConsulta(a) {
     const rows = flat.filter(t => t.status === "done").concat(pend).filter(t => has([t.desc, t.cat, t.item, t.memo].join(" ")));
     const tot = { gastos: 0, recebido: 0, aportes: 0 }; rows.forEach(t => { if (t.status !== "done") return; if (t.kind === "gasto") tot.gastos += t.amount; else if (t.kind === "receita") tot.recebido += t.amount; else if (t.kind === "investimento") tot.aportes += t.amount; });
     const out = { periodo: R.de + " a " + R.ate, encontrados: rows.length, totais: { gastos: brl(tot.gastos), recebido: brl(tot.recebido), aportes: brl(tot.aportes) },
-      lancamentos: rows.sort((x, y) => y.date.localeCompare(x.date)).slice(0, q ? 40 : 15).map(t => ({ data: t.date, descricao: t.desc, valor: (t.dir === "in" ? "+" : "-") + brl(t.amount), tipo: t.status === "done" ? t.kind : "pendente", categoria: t.cat || undefined, item: t.item || undefined })) };
+      lancamentos: rows.sort((x, y) => y.date.localeCompare(x.date)).slice(0, q ? 40 : 15).map(t => ({ data: t.date, descricao: t.desc, valor: (t.dir === "in" ? "+" : "-") + brl(Math.abs(t.amount)), tipo: t.status === "done" ? (t.refund ? "estorno" : t.kind) : "pendente", categoria: t.cat || undefined, item: t.item || undefined })) };
     if (!q) {
       const ks = []; for (let k = R.de.slice(0, 7); k <= R.ate.slice(0, 7) && ks.length < 13; k = addMonths(k, 1)) ks.push(k);
       out.meses = ks.map(k => { const g = monthAgg(k); return { mes: k, recebido: brl(g.recebido), gastos: brl(g.gastos), sobra: brl(g.saldo), aportes: brl(g.aportes), pendentes: g.pending,
@@ -11153,14 +11195,15 @@ function ctSaveForm() {
 function ctPend(lim) {
   if (!modOn("financas")) return { erro: "Economia desligada." };
   const P = fin.tx.filter(t => t.status !== "done").sort((x, y) => y.date.localeCompare(x.date));
-  const cats = {}; finFlat().filter(t => t.status === "done" && t.cat).forEach(t => { const k = t.kind + "|" + t.cat; const c = cats[k] = cats[k] || { categoria: t.cat, tipo: t.kind, vezes: 0, ess: {} }; c.vezes++; if (t.ess) c.ess[t.ess] = (c.ess[t.ess] || 0) + 1; });
+  const cats = {}; finFlat().filter(t => t.status === "done" && t.cat && !t.refund).forEach(t => { const k = t.kind + "|" + t.cat; const c = cats[k] = cats[k] || { categoria: t.cat, tipo: t.kind, vezes: 0, ess: {} }; c.vezes++; if (t.ess) c.ess[t.ess] = (c.ess[t.ess] || 0) + 1; });
   return {
     total_pendentes: P.length,
     lancamentos: P.slice(0, Math.min(60, Math.max(1, Number(lim) || 30))).map(t => { const s = suggestFor(t); return { id: t.id, data: t.date, descricao: t.desc, detalhe: t.memo || undefined, valor: brl(t.amount), direcao: t.dir === "in" ? "entrada" : "saída", meio: t.method || undefined,
       sugestao_do_app: s ? { tipo: s.kind, categoria: s.cat, item: s.item || undefined, essencialidade: s.ess || undefined, frequencia: s.freq || undefined, natureza: s.nat || undefined } : undefined,
       precisa_valor_em_reais: t.fxPending ? true : undefined }; }),
     categorias_usadas: Object.values(cats).sort((x, y) => y.vezes - x.vezes).slice(0, 80).map(c => ({ categoria: c.categoria, tipo: c.tipo, vezes: c.vezes, essencialidade_comum: Object.keys(c.ess).sort((x, y) => c.ess[y] - c.ess[x])[0] })),
-    valores: { tipo_saida: ["gasto", "investimento", "transferencia"], tipo_entrada: ["receita", "transferencia"], essencialidade: ESS.map(x => x[0]), frequencia: FREQ.map(x => x[0]), natureza: NAT.map(x => x[0]) }
+    valores: { tipo_saida: ["gasto", "investimento", "transferencia"], tipo_entrada: ["receita", "estorno", "transferencia"],
+      estorno: "entrada que devolve uma compra (estorno, reembolso, devolução): não é receita; use o item, a categoria e as três classificações da compra devolvida, e o valor sai dos gastos dela", essencialidade: ESS.map(x => x[0]), frequencia: FREQ.map(x => x[0]), natureza: NAT.map(x => x[0]) }
   };
 }
 function ctPropose(itens) {
@@ -11171,12 +11214,12 @@ function ctPropose(itens) {
     if (!t) { puladas.push({ id: x.id, motivo: "não achei o lançamento" }); return; }
     if (t.status === "done") { puladas.push({ id: x.id, motivo: "já estava classificado" }); return; }
     if (t.fxPending) { puladas.push({ id: x.id, motivo: "compra em moeda estrangeira: falta o valor em reais" }); return; }
-    const okKind = t.dir === "in" ? ["receita", "transferencia"] : ["gasto", "investimento", "transferencia"];
+    const okKind = t.dir === "in" ? ["receita", "estorno", "transferencia"] : ["gasto", "investimento", "transferencia"];
     if (!okKind.includes(x.tipo)) { puladas.push({ id: x.id, motivo: "tipo " + x.tipo + " não vale para " + (t.dir === "in" ? "entrada" : "saída") }); return; }
     const d = { dir: t.dir, kind: x.tipo, cat: String(x.categoria || "").trim(), item: String(x.item || "").trim(), ess: x.essencialidade || null, freq: x.frequencia || null, nat: x.natureza || null };
-    if (!isComplete(d)) { puladas.push({ id: x.id, motivo: x.tipo === "gasto" ? "gasto precisa de item, categoria, essencialidade, frequência e natureza" : "falta a categoria" }); return; }
+    if (!isComplete(d)) { puladas.push({ id: x.id, motivo: isGastoKind(x.tipo) ? x.tipo + " precisa de item, categoria, essencialidade, frequência e natureza" : "falta a categoria" }); return; }
     const fields = { kind: d.kind, cat: d.cat, item: d.item, split: undefined };
-    if (d.kind === "gasto") Object.assign(fields, { ess: d.ess, freq: d.freq, nat: d.nat }); else Object.assign(fields, { ess: null, freq: null, nat: null });
+    if (isGastoKind(d.kind)) Object.assign(fields, { ess: d.ess, freq: d.freq, nat: d.nat }); else Object.assign(fields, { ess: null, freq: null, nat: null });
     finUI.sugDraft[t.id] = { fields, amount: null, ct: true }; delete finUI.sugSkip[t.id]; n++;
   });
   finUI.sugOpen = true; finUI.sugEdit = null;

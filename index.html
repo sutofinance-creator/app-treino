@@ -2766,13 +2766,10 @@ function intelTasks() {
   tasks.push({ id: "task-tempo", title: "Tempo de estudo", live: "home-time", label: fmtHM(sec) + " / " + fmtGoal(goal),
     sub: (isWeekend(iso) ? "Fim de semana: " : "Dia útil: ") + "meta de " + fmtGoal(goal) + (sec >= goal ? ". Meta batida." : ". Faltam " + fmtHM(goal - sec) + "."),
     pct: Math.min(1, sec / goal), complete: sec >= goal, go: () => enterIntel("estudo") });
-  // o bloco fecha com a meta de horas + pelo menos 1 item em cada matéria; depois disso, o que falta nas matérias é extra (100% = XP do dia 1,5×)
-  const pr = iso >= INTEL_V3 ? [] : intelProg(iso), progOk = pr.every(x => x.miss === 0), closed = sec >= goal && progOk;
+  // as matérias continuam aparecendo com a contagem do dia (feitos e em atraso) até completar; a regra de conclusão do bloco (XP, quadro) é só a das horas
   intel.subjects.forEach(s => {
     const t = subjTask(s, iso); if (!t) return;
-    const x = pr.find(v => v.sid === s.id), extra = closed && !t.complete;
-    const hint = t.complete ? "" : extra ? " · Extra: terminar todas as matérias de hoje deixa o XP do dia " + (iso >= INTEL_V3 ? "2×." : "1,5×.") : x && x.miss ? " · Para fechar o bloco: pelo menos 1 " + unitWord(s, 1) + " hoje." : "";
-    tasks.push({ id: "task-" + s.id, title: s.name, optional: extra, label: (extra ? "Extra · " : "") + t.label, sub: t.sub + hint, pct: t.total ? t.done / t.total : 0, complete: t.complete, go: () => enterIntel("estudo", s.id) });
+    tasks.push({ id: "task-" + s.id, title: s.name, label: t.label, sub: t.sub, pct: t.total ? t.done / t.total : 0, complete: t.complete, go: () => enterIntel("estudo", s.id) });
   });
   return { tasks };
 }
@@ -8452,11 +8449,12 @@ function xpDay(iso, st, prev) {
   if (!mods.length) return { xp: 0, mods, ok: false, pen, penOk };
   const ok = mods.every(m => m.min), avg = mods.reduce((a, m) => a + (m.min ? m.p : 0), 0) / mods.length;
   let xp = ok ? Math.round(100 + 100 * avg) : 0;
-  // Inteligência: a partir de 02/12, horas + 100% das matérias = 2×, horas + penalidade dela cumprida = 1,5×; em 30/11 e 01/12, 100% = 1,5×
+  // Inteligência, a partir de 02/12: horas + 100% das matérias = 2×; horas + penalidade dela cumprida = 1,5×; as duas no mesmo dia = 2,5×
+  // (em 30/11 e 01/12, 100% = 1,5×). Só vale com o mínimo em todos os módulos: sem isso o dia não rende XP.
   const im = mods.find(m => m.id === "inteligencia"), v3 = iso >= INTEL_V3, ipen = pen.filter(x => x.mod === "inteligencia");
   let imMult = 1;
   if (ok && im && !im.none) {
-    if (v3) imMult = im.full ? 2 : ipen.length && ipen.every(x => x.done) ? 1.5 : 1;
+    if (v3) { const pd = ipen.length && ipen.every(x => x.done); imMult = im.full ? (pd ? 2.5 : 2) : pd ? 1.5 : 1; }
     else if (iso >= INTEL_V2 && im.full) imMult = 1.5;
   }
   xp = Math.round(xp * imMult);
@@ -8465,7 +8463,7 @@ function xpDay(iso, st, prev) {
   if (pen.length) xp = ok && penOk ? (dbl.length ? xp * 2 : xp) : 0;
   return { xp, mods, ok, full: ok && mods.every(m => m.p >= 1), pen, penOk, imMult, imFull: imMult > 1 && !!(im && im.full), dbl: dbl.length };
 }
-function imTxt(T) { return !(T.imMult > 1) ? "" : T.imFull ? " · " + (T.imMult === 2 ? "2×" : "1,5×") + " pela Inteligência em 100%" : " · 1,5× pela penalidade da Inteligência cumprida"; }
+function imTxt(T) { const m = T.imMult; return !(m > 1) ? "" : " · " + String(m).replace(".", ",") + "× " + (m === 2.5 ? "pela Inteligência em 100% com a penalidade cumprida" : T.imFull ? "pela Inteligência em 100%" : "pela penalidade da Inteligência cumprida"); }
 function xpState() {
   const st = xpStarts(), ids = Object.keys(st); if (!ids.length) return null;
   const today = todayISO(); let d = ids.map(k => st[k]).filter(x => x !== st.financas || ids.length === 1).reduce((a, x) => !a || x < a ? x : a, null) || today;
@@ -8542,7 +8540,7 @@ function xpCard() {
   more.appendChild(ul);
   const wk = X.days.slice(-7).reverse().map(d => capFirst(DOW_SHORT[rtDow(d.iso)]) + " " + fmtDate(d.iso).slice(0, 5) + ": " + (d.xp ? "+" + d.xp + (d.pen && d.pen.length ? " (dobro)" : "") : "0" + (d.pen && d.pen.length && !d.penOk && d.iso !== X.today.iso ? " (penalidade)" : "")));
   more.appendChild(el("p", "note muted", "Últimos dias: " + wk.join(" · ") + ". Total: " + X.total.toLocaleString("pt-BR") + " XP."));
-  more.appendChild(el("p", "note muted", "Regras: o dia só rende XP se você bater o mínimo em todos os módulos. Mínimo em tudo = 100 XP; 100% em tudo = 200 XP; no meio, proporcional. Mínimo / 100%: Inteligência, meta de horas do dia / horas e todas as matérias do dia (Inteligência: horas + 100% das matérias = XP do dia 2×; horas + penalidade cumprida = 1,5×); Estamina, cardio ou foco / os dois; Força, metade dos exercícios / todos; Economia, nada pendente há mais de 7 dias / nada pendente; Graça, 1 ritual / todos; Missões, horas mínimas / horas e entregas do dia. Módulo sem nada no dia conta como feito. A cada nível, o próximo pede mais XP. Missão de penalidade: o módulo que fica abaixo do mínimo num dia ganha uma penalidade só para o dia seguinte (Inteligência: se a meta de horas não fechou, as horas do dia + 1 item em cada matéria; Estamina: +20 min de cardio; Força: " + PEN_FLEX + " flexões; Economia: zerar os pendentes; Graça: +1 ritual; Missões: +1h de trabalho). Com penalidade pendente o dia não rende XP; cumprida e com o mínimo em tudo, o XP do dia dobra."));
+  more.appendChild(el("p", "note muted", "Regras: o dia só rende XP se você bater o mínimo em todos os módulos. Mínimo em tudo = 100 XP; 100% em tudo = 200 XP; no meio, proporcional. Mínimo / 100%: Inteligência, meta de horas do dia / horas e todas as matérias do dia (Inteligência: horas + 100% das matérias = XP do dia 2×; horas + penalidade cumprida = 1,5×; as duas no mesmo dia = 2,5×); Estamina, cardio ou foco / os dois; Força, metade dos exercícios / todos; Economia, nada pendente há mais de 7 dias / nada pendente; Graça, 1 ritual / todos; Missões, horas mínimas / horas e entregas do dia. Módulo sem nada no dia conta como feito. A cada nível, o próximo pede mais XP. Missão de penalidade: o módulo que fica abaixo do mínimo num dia ganha uma penalidade só para o dia seguinte (Inteligência: se a meta de horas não fechou, as horas do dia + 1 item em cada matéria; Estamina: +20 min de cardio; Força: " + PEN_FLEX + " flexões; Economia: zerar os pendentes; Graça: +1 ritual; Missões: +1h de trabalho). Com penalidade pendente o dia não rende XP; cumprida e com o mínimo em tudo, o XP do dia dobra."));
   card.appendChild(more);
   return card;
 }

@@ -808,6 +808,8 @@ input[aria-invalid="true"] { border-color: var(--bad) !important; }
 .man-warn { color: var(--warn); }
 .rt-lock-note { grid-area: conc; justify-self: end; align-self: start; font-size: 12px; color: var(--muted); }
 .rt-sub.rt-lock-in { font-size: 12px; }
+.rt-late { border-color: var(--warn); }
+.rt-late label { display: block; margin: 4px 0 6px; font: 600 12px var(--font-display); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .rt-pg-g { grid-column: 1 / -1; font-size: 12px; color: var(--warn); margin-top: -4px; }
 .man-chart { margin-top: 8px; }
 .rt-seq { list-style: none; margin: 6px 0 8px; padding: 0; display: grid; gap: 8px; }
@@ -7434,6 +7436,7 @@ function renderHome() {
   const head = el("div", "wk-head");
   head.append(el("h2", null, "Início"), el("p", null, WEEKDAYS[now.getDay()].replace(/^./, c => c.toUpperCase()) + ", " + now.getDate() + " de " + MONTHS[now.getMonth()] + ". Toque num módulo para entrar ou na seta para ver as pendências."));
   main.appendChild(head);
+  { const lb = rtLateBox(); if (lb) main.appendChild(lb); }
   if (!loggedIn()) {
     const bn = el("section", "guide login-cta");
     bn.append(el("h3", null, "Leve seus dados para qualquer aparelho"), el("p", "note", "Entre na sua conta para salvar seus dados na nuvem e abrir tudo no celular ou no computador."));
@@ -9335,6 +9338,7 @@ function rtDefaultsBanner(main) {
 function renderRtHoje(main) {
   const now = todayDate(), nowMin = rtNow(), R = rtToday();
   head2(main, "Rotina de hoje", capFirst(WEEKDAYS[now.getDay()]) + ", " + now.getDate() + " de " + MONTHS[now.getMonth()] + ". Montada às " + minToHM(nowMin) + " com o que falta nos módulos. Toque numa tarefa para ir direto a ela.");
+  const lb = rtLateBox(); if (lb) main.appendChild(lb);
   rtDefaultsBanner(main);
   rtTodayNodes(R, nowMin).forEach(n => main.appendChild(n));
 }
@@ -9429,6 +9433,55 @@ function rtSleepCtl(R) {
   box.appendChild(msg);
   return box;
 }
+/* Passou da meia-noite sem ter marcado "Hoje vou dormir às": até a hora de acordar, dá para continuar no dia anterior.
+   Marca a hora de dormir daquela noite (rotina.nights), e o que já tinha caído no dia novo desde a meia-noite
+   (tempo e itens de estudo, Estamina e Graça) volta para o dia anterior. */
+function rtLateInfo() {
+  const n = new Date(), cal = calISO(n), prev = calISO(new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1)), nowMin = n.getHours() * 60 + n.getMinutes();
+  if (todayISO() !== cal || nowMin >= 720) return null;
+  let wake = 420; try { const c = rt(), we = [0, 6].includes(rtDow(cal)) ? "we" : "wk"; wake = hmToMin(c.wake[we]) ?? 420; } catch (e) {}
+  if (nowMin >= Math.min(wake, 720)) return null;
+  return { cal, prev, nowMin };
+}
+function rtLateMerge(days, from, to) {
+  const src = days && days[from]; if (!src) return;
+  const dst = days[to] = days[to] || {};
+  Object.keys(src).forEach(id => {
+    const a = src[id] || {}, b = dst[id] = dst[id] || {};
+    Object.keys(a).forEach(k => { const v = a[k]; if ((k === "sec" || k === "count") && typeof v === "number") b[k] = (b[k] || 0) + v; else if (v === true) b[k] = true; else if (b[k] == null) b[k] = v; });
+  });
+  delete days[from];
+}
+function rtLateBox() {
+  const L = rtLateInfo(); if (!L) return null;
+  const [py, pm, pd] = L.prev.split("-"), dia = pd + "/" + pm;
+  const box = el("section", "guide rt-late"); box.id = "rt-late";
+  box.append(el("h3", null, "Ainda não foi dormir?"), el("p", "note", "Já passou da meia-noite e o app virou para o dia novo. Se o seu dia " + dia + " ainda não acabou, diga a que horas vai dormir: até lá, Rotina, metas, cronômetros e XP continuam no dia " + dia + "."));
+  const l = el("label", null, "Vou dormir às"), i = el("input"); l.htmlFor = "rt-late-in"; i.id = "rt-late-in"; hmInput(i);
+  i.value = minToHM(Math.min(690, Math.ceil((L.nowMin + 60) / 30) * 30));
+  const b = el("button", "btn", "Continuar no dia " + dia); b.type = "button"; b.id = "rt-late-set";
+  const msg = el("p", "note"); msg.setAttribute("aria-live", "polite");
+  const apply = () => {
+    const m = hmToMin(i.value), now = rtLateInfo();
+    if (!now) { renderAfterDay(); return; }
+    if (m == null) { flashAuto(msg, "Digite o horário, ex.: 0300 para 3 da manhã."); return; }
+    if (m <= now.nowMin || m >= 720) { flashAuto(msg, "Escolha um horário entre agora (" + minToHM(now.nowMin) + ") e 11:59."); return; }
+    const r = ensureRotina(); r.nights = r.nights || {}; r.nights[now.prev] = minToHM(m); r.sleepDay = { d: now.prev, hm: minToHM(m) };
+    if (r.livre) delete r.livre[now.prev];
+    saveRotina();
+    try { if (intel) { rtLateMerge(intel.days, now.cal, now.prev); saveIntel(); } } catch (e) {}
+    try { if (stamina) { rtLateMerge(stamina.days, now.cal, now.prev); saveStamina(); } } catch (e) {}
+    try { if (graca) { rtLateMerge(graca.days, now.cal, now.prev); saveGraca(); } } catch (e) {}
+    pushSync(false);
+    renderAfterDay();
+  };
+  b.addEventListener("click", apply); i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); i.blur(); apply(); } });
+  const row = el("div", "rt-sleep-row"); row.append(i, b);
+  box.append(l, row, el("p", "note muted", "Só vale para esta noite. O que você já marcou no dia novo desde a meia-noite volta para o dia " + dia + "."), msg);
+  return box;
+}
+// depois de mudar o dia lógico: tudo passa a usar o novo "hoje" (datas guardadas na tela, como a do treino, também)
+function renderAfterDay() { location.reload(); }
 function rtFreeCard(R, nowMin) {
   const d = R.day; if (nowMin >= d.sleep) return null;
   const iso = todayISO(), F = rtFreeInfo(R, R.from), r = ensureRotina();
@@ -9840,6 +9893,7 @@ function rtHomeSection() {
   const now = todayDate();
   head.append(el("h2", null, "Rotina de hoje"), bb, el("p", null, capFirst(WEEKDAYS[now.getDay()]) + ", " + now.getDate() + " de " + MONTHS[now.getMonth()] + ". Montada às " + minToHM(nowMin) + " com o que falta nos módulos. Toque numa tarefa para ir direto a ela."));
   sec.appendChild(head);
+  const lb = rtLateBox(); if (lb) sec.appendChild(lb);
   rtDefaultsBanner(sec);
   rtTodayNodes(R, nowMin).forEach(n => sec.appendChild(n));
   return sec;

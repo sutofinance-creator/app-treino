@@ -811,6 +811,7 @@ input[aria-invalid="true"] { border-color: var(--bad) !important; }
 .rt-late { border-color: var(--warn); }
 .rt-late label { display: block; margin: 4px 0 6px; font: 600 12px var(--font-display); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .rt-pg-g { grid-column: 1 / -1; font-size: 12px; color: var(--warn); margin-top: -4px; }
+.rt-pg-g.note-ok { color: var(--muted); }
 .man-chart { margin-top: 8px; }
 .rt-seq { list-style: none; margin: 6px 0 8px; padding: 0; display: grid; gap: 8px; }
 .rt-seq-it { border: 1px solid var(--line); border-left: 3px solid var(--accent); background: var(--surface-2); padding: 8px 10px; display: grid; gap: 6px; }
@@ -7378,6 +7379,9 @@ const expanded = new Set();
 
 function exerciseDone(r) { return !!(r && (r.kg != null || r.sets != null || r.reps != null)); }
 
+// treino do dia conta como feito com metade ou mais dos exercícios anotados (é o mínimo do XP da Força)
+const FORCA_OK = 0.5;
+function fOkPart(done, total) { return total > 0 && done / total >= FORCA_OK; }
 function forcaTasks() {
   if (!profileId) return { setup: true, setupLabel: "Escolha seu plano", setupText: "Escolha seu plano de treino para ver as tarefas de cada dia.", tasks: [] };
   const today = todayISO(), sd = strengthDay(today);
@@ -7385,10 +7389,12 @@ function forcaTasks() {
   const w = dayWorkout(today, sd);
   if (!w) return { free: true, freeText: "Hoje não está marcado como dia de treino no calendário. Nada pendente.", tasks: [] };
   const rec = (state.logs[todayISO()] && state.logs[todayISO()].e) || {};
-  const done = w.ex.filter(x => exerciseDone(rec[x.id])).length, total = w.ex.length, complete = done === total;
-  return { tasks: [{ id: "task-" + w.id, title: w.name, optional: !!w.optional, complete, pct: done / total,
-    label: complete ? "Concluído" : (w.optional ? "Opcional · " : "") + done + "/" + total,
-    sub: complete ? "Todos os exercícios registrados hoje." : (w.focus ? w.focus + " " : "") + "Faltam " + (total - done) + " de " + total + " exercícios.",
+  const done = w.ex.filter(x => exerciseDone(rec[x.id])).length, total = w.ex.length, all = done === total;
+  // metade ou mais dos exercícios: o treino conta como feito (mesma regra do XP), e o que ficou de fora aparece como pendente
+  const ok = all || fOkPart(done, total), left = w.ex.filter(x => !exerciseDone(rec[x.id])).map(x => x.name);
+  return { tasks: [{ id: "task-" + w.id, title: w.name, optional: !!w.optional, complete: ok, pct: done / total,
+    label: all ? "Concluído" : ok ? "Feito · " + done + "/" + total : (w.optional ? "Opcional · " : "") + done + "/" + total,
+    sub: all ? "Todos os exercícios registrados hoje." : ok ? "Treino contado como feito. Ficou pendente: " + listPt(left) + "." : (w.focus ? w.focus + " " : "") + "Faltam " + (total - done) + " de " + total + " exercícios.",
     go: () => enterForca(w.id) }] };
 }
 
@@ -8363,7 +8369,7 @@ function xpMod(id, iso) {
     const wo = rtWorkout(iso); if (!wo) return { min: true, p: 1, none: true, txt: "Sem treino marcado" };
     const rec = (state.logs[iso] && state.logs[iso].e) || {};
     const tot = wo.w ? wo.w.ex.length : 1, dn = wo.w ? wo.w.ex.filter(x => exerciseDone(rec[x.id])).length : (hasEntries(iso) ? 1 : 0), fr = tot ? dn / tot : 0;
-    return { min: fr >= 0.5, p: fr >= 0.5 ? Math.min(1, (fr - 0.5) / 0.5) : 0, txt: (wo.w ? wo.w.name : "Treino") + ": " + dn + " de " + tot + " exercícios" };
+    return { min: fr >= FORCA_OK, p: fr >= FORCA_OK ? Math.min(1, (fr - FORCA_OK) / (1 - FORCA_OK)) : 0, txt: (wo.w ? wo.w.name : "Treino") + ": " + dn + " de " + tot + " exercícios" };
   }
   if (id === "financas") {
     const lim = addDaysISO(iso, -7);
@@ -8747,6 +8753,7 @@ function rtDemand(iso, plan, sim) {
   const dn = (o, txt) => { done.push(txt); doneIt.push(o); };
   // strict: só conta o que foi feito de verdade (não vale Concluir nem Pular)
   const gates = {}; // condição que segura o módulo no quadro mesmo com as horas feitas
+  const okParts = {}; // módulo que conta como feito antes de 100% (Força: metade ou mais dos exercícios), com o que ficou pendente
   const part = (mod, key, d0, t, unit, strict) => { if (t > 0) parts.push({ mod, key, d: Math.max(0, Math.min(d0, t)), t, unit, strict: !!strict }); };
   // missão de penalidade de hoje: entra na agenda somando ao que o módulo já pede
   const P = isT ? penToday() : [], pp = k => P.find(p => p.key === k && !p.done), pDone = k => P.some(p => p.key === k && p.done);
@@ -8775,12 +8782,18 @@ function rtDemand(iso, plan, sim) {
   } else if (pDone("pen-graca")) penDone("pen-graca", "graca", "Penalidade: +1 ritual");
   const wo = rtWorkout(iso), tw = rtTreinoWin(d);
   if (wo) {
-    let dur = wo.dur, exDone = 0, exTot = wo.w ? wo.w.ex.length : 1;
+    let dur = wo.dur, exDone = 0, exTot = wo.w ? wo.w.ex.length : 1, exLeft = [];
     if (isT) {
       const rec = (state.logs[iso] && state.logs[iso].e) || {};
-      if (wo.w) { exDone = wo.w.ex.filter(x => exerciseDone(rec[x.id])).length; dur = exDone >= wo.w.ex.length ? 0 : Math.round(wo.dur * (1 - exDone / wo.w.ex.length)); }
+      if (wo.w) {
+        exDone = wo.w.ex.filter(x => exerciseDone(rec[x.id])).length;
+        exLeft = wo.w.ex.filter(x => !exerciseDone(rec[x.id])).map(x => x.name);
+        // metade ou mais: treino feito; o que faltou fica marcado como pendente e não ocupa mais horário
+        dur = exDone >= wo.w.ex.length || fOkPart(exDone, exTot) ? 0 : Math.round(wo.dur * (1 - exDone / wo.w.ex.length));
+      }
       else if (hasEntries(iso)) { dur = 0; exDone = 1; }
       part("forca", "forca", exDone, exTot, wo.w ? "exercícios" : "treino");
+      if (wo.w && exLeft.length && fOkPart(exDone, exTot)) okParts.forca = { credit: exTot - exDone, note: "Ficou pendente: " + listPt(exLeft) + "." };
     }
     if (dur > 0) add({ key: "forca", mod: "forca", title: "Treino: " + wo.name, sub: wo.w ? wo.w.focus : "", dur: Math.max(10, dur), win: tw, rank: 1, go: () => {
       // abre o treino do dia já no próximo exercício que falta
@@ -8788,7 +8801,7 @@ function rtDemand(iso, plan, sim) {
       const rec = (state.logs[todayISO()] && state.logs[todayISO()].e) || {}, nx = wo.w.ex.find(x => !exerciseDone(rec[x.id]));
       if (nx) rtFocus("card-" + nx.id);
     } });
-    else dn({ key: "forca", mod: "forca", title: "Treino: " + wo.name, sub: wo.w ? exDone + " de " + exTot + " exercícios" : "Feito" }, "Treino " + wo.name);
+    else dn({ key: "forca", mod: "forca", title: "Treino: " + wo.name, sub: wo.w ? exDone + " de " + exTot + " exercícios" + (exLeft.length ? " · ficou pendente: " + listPt(exLeft) : "") : "Feito" }, "Treino " + wo.name);
   }
   const pf = P.find(p => p.key === "pen-forca");
   if (pf && modOn("forca") && (!pf.done || okd.includes("pen-forca"))) add({ key: "pen-forca", mod: "forca", title: "Penalidade: " + PEN_FLEX + " flexões", sub: "Missão de penalidade da Força. Faça e toque em Concluir.", dur: 10, win: tw, rank: 1, pen: true, go: () => rtFocus("pen-box") });
@@ -8897,6 +8910,7 @@ function rtDemand(iso, plan, sim) {
     p.d += okd.includes(x.key) && !x.strict ? x.t : x.d; p.t += x.t; if (p.unit !== x.unit) p.unit = p.unit === "min" || x.unit === "min" ? "min" : "itens";
   });
   Object.keys(gates).forEach(m => { const p = prog[m] = prog[m] || { d: 0, t: 0, unit: "min" }; p.gate = gates[m]; });
+  Object.keys(okParts).forEach(m => { const p = prog[m]; if (p) { p.credit = (p.credit || 0) + okParts[m].credit; p.note = okParts[m].note; } });
   return { items, done, doneIt, skipped, concl, day: d, pen: P, prog };
 }
 
@@ -9395,7 +9409,7 @@ function rtProgress(prog, skipped, R) {
       row.append(rtIcon(id), el("span", "rt-pg-n", name), bar, el("span", "rt-pg-v", (skip ? "" : "✓ ") + why));
       clickable(row, id, name, why); sec.appendChild(row); return;
     }
-    const f = p.t > 0 ? Math.min(1, p.d / p.t) : 0, full = f >= 0.999 && !p.gate;
+    const f = p.t > 0 ? Math.min(1, p.d / p.t) : 0, full = (p.t > 0 ? (p.d + (p.credit || 0)) / p.t : 0) >= 0.999 && !p.gate;
     const sing = { vezes: "vez", "exercícios": "exercício", "lançamentos": "lançamento" };
     const val = p.t > 0 ? (p.unit === "min" ? rtDur(p.d) + " de " + rtDur(p.t) : Math.round(p.d) + " de " + Math.round(p.t) + " " + (Math.round(p.t) === 1 && sing[p.unit] ? sing[p.unit] : p.unit)) : "";
     const row = el("div", "rt-pg" + (full ? " full" : "")); row.id = "rt-pg-" + id;
@@ -9403,7 +9417,8 @@ function rtProgress(prog, skipped, R) {
     bar.setAttribute("role", "progressbar"); bar.setAttribute("aria-label", name); bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", "100"); bar.setAttribute("aria-valuenow", String(Math.round(f * 100)));
     row.append(rtIcon(id), el("span", "rt-pg-n", name), bar, el("span", "rt-pg-v", (full ? "✓ " : "") + val));
     if (p.gate) { const g = el("span", "rt-pg-g", p.gate); g.id = "rt-pg-g-" + id; row.appendChild(g); }
-    clickable(row, id, name, val + (p.gate ? ". " + p.gate : "")); sec.appendChild(row);
+    else if (p.note) { const g = el("span", "rt-pg-g note-ok", p.note); g.id = "rt-pg-g-" + id; row.appendChild(g); }
+    clickable(row, id, name, val + (p.gate ? ". " + p.gate : p.note ? ". " + p.note : "")); sec.appendChild(row);
   });
   return sec;
 }

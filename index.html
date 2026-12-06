@@ -8195,8 +8195,16 @@ function evoCard() {
     const T = ofOn ? invTotalsOn(dates) : dates.map(() => null), cn = ofOn ? (invOf().name || "Corretora") : "";
     const tot = dates.map((d, i) => { const ps = [T[i] ? T[i].tot : null].concat(MAN.map(x => x.vals[i])); return ps.every(v => v == null) ? null : r2(ps.reduce((t, v) => t + (v || 0), 0)); });
     const partsAt = i => (T[i] ? [[cn, T[i].tot, brl(T[i].alo) + " alocado + " + brl(T[i].disp) + " disponível"]] : []).concat(MAN.filter(x => x.vals[i] != null).map(x => [x.a.name, x.vals[i], "saldo informado"]));
-    eco = { id: "financas", title: "Economia · investimentos", money: true, total: true, T: tot, partsAt, series: [{ id: "financas", name: "Nas contas de investimento", color: HX_COLORS.financas, vals: tot,
-      tipRows: i => partsAt(i).map(([n, v]) => ["transparent", brl(v), n]) }] };
+    // total aportado em todas as contas (aportes − retiradas): corretora conectada + contas à mão
+    const AC = ofOn ? invAportOn(dates) : dates.map(() => null);
+    const MV = (fin.invest.man ? manAccts() : []).map(a => manMoves(a)).filter(mv => mv.length);
+    const apt = dates.map((d, i) => { const has = AC[i] != null || MV.some(mv => mv.some(m => m.date <= d)); if (!has) return null; return r2((AC[i] || 0) + MV.reduce((t, mv) => t + mv.filter(m => m.date <= d).reduce((u, m) => u + (m.k === "in" ? m.amount : -m.amount), 0), 0)); });
+    const sg = v => (v >= 0 ? "+" : "−") + brl(Math.abs(v));
+    eco = { id: "financas", title: "Economia · investimentos", money: true, total: true, T: tot, A: apt, partsAt, series: [
+      { id: "financas", name: "Total nas contas", color: "#4da3ff", top: true, vals: tot,
+        tipRows: i => partsAt(i).map(([n, v]) => ["transparent", brl(v), n]).concat(tot[i] != null && apt[i] != null ? [["transparent", sg(tot[i] - apt[i]), "rendimento"]] : []) },
+      // tracejada e por cima: quando o saldo está igual ao aportado, as duas continuam visíveis
+      { id: "aportado", name: "Total aportado", color: "#ff5c7a", dash: true, top: true, vals: apt }] };
     panels.push(eco);
   } else if (modOn("financas") && fin) {
     const src = finInvSource(); let acc = 0; const daily = dates.map(d => src ? finAporteOn(d, src) : 0), cum = daily.map(v => (acc += v));
@@ -8215,6 +8223,7 @@ function evoCard() {
     else if (P.money) hd.appendChild(el("span", null, brl(P.series[0].vals[P.series[0].vals.length - 1]) + " no período · hoje " + brl(P.daily[P.daily.length - 1])));
     else if (P.series.length === 1) hd.appendChild(el("span", null, "média " + fmtHours(avgOf(P.series[0].vals)) + " por dia · hoje " + fmtHours(P.series[0].vals[P.series[0].vals.length - 1])));
     else hd.appendChild(el("span", null, "hoje " + P.series.map(sr => sr.name + " " + fmtHours(sr.vals[sr.vals.length - 1])).join(" · ")));
+    if (P.total && P.A) { const li = P.T.map((v, i) => v != null ? i : -1).filter(i => i >= 0).pop(); if (li != null && P.A[li] != null) { const g = P.T[li] - P.A[li]; hd.appendChild(el("span", null, "aportado " + brl(P.A[li]) + " · rendimento " + (g >= 0 ? "+" : "−") + brl(Math.abs(g)))); } }
     if (P.total) { const fi = P.T.findIndex(v => v != null); if (fi < 0) hd.appendChild(el("span", "evo-hint", "Ainda sem saldo: toque em Atualizar agora ou salve o saldo das contas em Economia › Investimentos.")); else if (fi > 0) hd.appendChild(el("span", "evo-hint", "A linha começa em " + fmtDate(dates[fi]).slice(0, 5) + ", o primeiro dia com saldo.")); }
     else if (P.money && !P.src) hd.appendChild(el("span", "evo-hint", "Nenhum aporte ainda: conecte a corretora em Economia › Investimentos ou classifique as transferências para ela como Aporte em investimento (Economia › Pendentes)."));
     panel.appendChild(hd);
@@ -8225,7 +8234,7 @@ function evoCard() {
   });
   card.appendChild(grid);
   // tabela única com todas as áreas
-  const cols = []; panels.forEach(P => (P.parts || P.series).forEach(sr => cols.push({ name: P.total ? "Na conta de investimentos" : P.money ? "Investido no dia" : sr.name, vals: P.total ? sr.vals : P.money ? P.daily : sr.vals, fmt: P.total ? (v => v != null ? brl(v) : "—") : P.money ? (v => v ? brl(v) : "—") : fmtHours })));
+  const cols = []; panels.forEach(P => (P.parts || P.series).forEach(sr => cols.push({ name: P.total ? (P.series.length > 1 ? sr.name : "Na conta de investimentos") : P.money ? "Investido no dia" : sr.name, vals: P.total ? sr.vals : P.money ? P.daily : sr.vals, fmt: P.total ? (v => v != null ? brl(v) : "—") : P.money ? (v => v ? brl(v) : "—") : fmtHours })));
   const det = el("details", "lc-table"); det.appendChild(el("summary", null, "Ver em tabela"));
   const tb = el("table"), hr = el("tr"); hr.appendChild(el("th", null, "Dia")); cols.forEach(c => hr.appendChild(el("th", null, c.name))); const th = el("thead"); th.appendChild(hr); tb.appendChild(th);
   const tbody = el("tbody"); dates.map((d, i) => i).reverse().forEach(i => { const tr = el("tr"); tr.appendChild(el("td", null, fmtDate(dates[i]).slice(0, 5))); cols.forEach(c => tr.appendChild(el("td", null, c.fmt(c.vals[i])))); tbody.appendChild(tr); });

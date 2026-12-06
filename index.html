@@ -7924,7 +7924,7 @@ function hexCard() {
 /* ---------- Evolução dos atributos (gráfico de linhas) ----------
    Cada linha é um atributo; cada ponto é o percentual dele naquele dia, com a mesma conta do hexágono.
    Cores fixas por atributo (paleta categórica validada no fundo do app: azul, laranja, água, amarelo, magenta, verde). */
-const HX_COLORS = { inteligencia: "#3987e5", estamina: "#d95926", forca: "#199e70", financas: "#b07cff", graca: "#d55181", missoes: "#3987e5" }; // Missões na cor da Inteligência e Economia no roxo neon do app (cada uma tem o seu gráfico)
+const HX_COLORS = { inteligencia: "#f5c542", estamina: "#d95926", forca: "#199e70", financas: "#b07cff", graca: "#d55181", missoes: "#3987e5" }; // Inteligência em amarelo e Missões em azul (a pedido); Economia no roxo neon do app
 const evoUI = { n: 30, focus: null };
 function hxValOn(id, d) {
   if (modUserOff(id, d)) return null;
@@ -8178,7 +8178,20 @@ function evoCard() {
   const panels = [];
   const intA = area("inteligencia"); if (intA) panels.push({ id: "inteligencia", title: "Inteligência", series: [intA] });
   const fis = [area("estamina"), area("forca")].filter(Boolean);
-  fis.forEach(A => panels.push({ id: A.id, title: A.name, series: [A] })); // Estamina e Força em gráficos separados
+  // Estamina e Força em gráficos separados. A Força mostra o nível de força (o mesmo de Força › Progresso: 100% = média de
+  // quem treina com o seu peso, na linha cinza tracejada); sem peso ou sem cargas anotadas, fica o tempo de academia
+  const GRAY = "#9d8fbd", grayDash = "repeating-linear-gradient(90deg, " + GRAY + " 0 4px, transparent 4px 7px)";
+  fis.forEach(A => {
+    if (A.id === "forca") {
+      const G = modOn("forca") ? evoForcaGeral(dates) : null, gv = G && G.series ? G.series[0].vals : null;
+      if (gv && gv.some(v => v != null)) {
+        panels.push({ id: "forca", title: "Força", pct: true, legendItems: [[HX_COLORS.forca, "Seu nível de força"], [grayDash, "Média de quem treina com o seu peso (100%)"]],
+          series: [{ id: "forca", name: "Nível de força", color: HX_COLORS.forca, vals: gv, tipRows: G.series[0].tipRows }] });
+        return;
+      }
+    }
+    panels.push({ id: A.id, title: A.name, series: [A] });
+  });
   const grA = area("graca"); if (grA) panels.push({ id: "graca", title: "Graça", series: [grA] });
   const msA = area("missoes"); if (msA) panels.push({ id: "missoes", title: "Missões", series: [msA] });
   let eco = null;
@@ -8195,10 +8208,10 @@ function evoCard() {
     const apt = dates.map((d, i) => { const has = AC[i] != null || MV.some(mv => mv.some(m => m.date <= d)); if (!has) return null; return r2((AC[i] || 0) + MV.reduce((t, mv) => t + mv.filter(m => m.date <= d).reduce((u, m) => u + (m.k === "in" ? m.amount : -m.amount), 0), 0)); });
     const sg = v => (v >= 0 ? "+" : "−") + brl(Math.abs(v));
     eco = { id: "financas", title: "Economia · investimentos", money: true, total: true, T: tot, A: apt, partsAt, series: [
-      { id: "financas", name: "Total nas contas", color: "#4da3ff", top: true, vals: tot,
+      { id: "financas", name: "Total nas contas", color: "#b07cff", top: true, vals: tot,
         tipRows: i => partsAt(i).map(([n, v]) => ["transparent", brl(v), n]).concat(tot[i] != null && apt[i] != null ? [["transparent", sg(tot[i] - apt[i]), "rendimento"]] : []) },
       // tracejada e por cima: quando o saldo está igual ao aportado, as duas continuam visíveis
-      { id: "aportado", name: "Total aportado", color: "#ff5c7a", dash: true, top: true, vals: apt }] };
+      { id: "aportado", name: "Total aportado", color: "#9d8fbd", dash: true, top: true, vals: apt }] };
     panels.push(eco);
   } else if (modOn("financas") && fin) {
     const src = finInvSource(); let acc = 0; const daily = dates.map(d => src ? finAporteOn(d, src) : 0), cum = daily.map(v => (acc += v));
@@ -8215,26 +8228,30 @@ function evoCard() {
     hd.appendChild(el("b", null, P.title));
     if (P.total) { const li = P.T.map((v, i) => v != null ? i : -1).filter(i => i >= 0).pop(); if (li != null) { const ps = P.partsAt(li); hd.appendChild(el("span", null, "hoje " + brl(P.T[li]) + (ps.length > 1 ? " (" + ps.map(([n, v]) => n + " " + brl(v)).join(" + ") + ")" : ps.length ? " (" + ps[0][2] + ")" : ""))); } }
     else if (P.money) hd.appendChild(el("span", null, brl(P.series[0].vals[P.series[0].vals.length - 1]) + " no período · hoje " + brl(P.daily[P.daily.length - 1])));
+    else if (P.pct) { const v = P.series[0].vals, li = v.map((x, i) => x != null ? i : -1).filter(i => i >= 0).pop(), z = v[li], dz = Math.round((z - 1) * 100); hd.appendChild(el("span", null, (li === v.length - 1 ? "hoje " : fmtDate(dates[li]).slice(0, 5) + ": ") + Math.round(z * 100) + "% · " + (dz === 0 ? "igual à média" : Math.abs(dz) + "% " + (dz > 0 ? "acima" : "abaixo") + " da média"))); }
     else if (P.series.length === 1) hd.appendChild(el("span", null, "média " + fmtHours(avgOf(P.series[0].vals)) + " por dia · hoje " + fmtHours(P.series[0].vals[P.series[0].vals.length - 1])));
     else hd.appendChild(el("span", null, "hoje " + P.series.map(sr => sr.name + " " + fmtHours(sr.vals[sr.vals.length - 1])).join(" · ")));
     if (P.total && P.A) { const li = P.T.map((v, i) => v != null ? i : -1).filter(i => i >= 0).pop(); if (li != null && P.A[li] != null) { const g = P.T[li] - P.A[li]; hd.appendChild(el("span", null, "aportado " + brl(P.A[li]) + " · rendimento " + (g >= 0 ? "+" : "−") + brl(Math.abs(g)))); } }
     if (P.total) { const fi = P.T.findIndex(v => v != null); if (fi < 0) hd.appendChild(el("span", "evo-hint", "Ainda sem saldo: toque em Atualizar agora ou salve o saldo das contas em Economia › Investimentos.")); else if (fi > 0) hd.appendChild(el("span", "evo-hint", "A linha começa em " + fmtDate(dates[fi]).slice(0, 5) + ", o primeiro dia com saldo.")); }
     else if (P.money && !P.src) hd.appendChild(el("span", "evo-hint", "Nenhum aporte ainda: conecte a corretora em Economia › Investimentos ou classifique as transferências para ela como Aporte em investimento (Economia › Pendentes)."));
     panel.appendChild(hd);
-    panel.appendChild(lineChart(P.money
+    panel.appendChild(lineChart(P.pct
+      ? { dates, series: P.series, ref: 1, minTop: 1.5, legendItems: P.legendItems, h: 150, width: two ? mw / 2 - 10 : mw, noTable: true, idp: "evo-" + P.id + "-", label: "Nível de força comparado à média de quem treina com o seu peso" }
+      : P.money
       ? { dates, series: P.series, money: true, fmt: fmtMoneyShort, tipFmt: P.total ? brl : v => brl(v) + " até o dia", ref: null, h: 150, width: two ? mw / 2 - 10 : mw, noTable: true, idp: "evo-" + P.id + "-", label: P.total ? "Total na conta de investimentos" : "Dinheiro investido no período" }
       : { dates, series: P.series, hours: true, fmt: fmtHours, legendItems: P.legendItems, legendVal: sr => "média " + fmtHours(avgOf(sr.vals)) + "/dia", ref: null, h: 150, width: two ? mw / 2 - 10 : mw, noTable: true, idp: "evo-" + P.id + "-", label: "Horas dedicadas por dia em " + P.title }));
     grid.appendChild(panel);
   });
   card.appendChild(grid);
   // tabela única com todas as áreas
-  const cols = []; panels.forEach(P => (P.parts || P.series).forEach(sr => cols.push({ name: P.total ? (P.series.length > 1 ? sr.name : "Na conta de investimentos") : P.money ? "Investido no dia" : sr.name, vals: P.total ? sr.vals : P.money ? P.daily : sr.vals, fmt: P.total ? (v => v != null ? brl(v) : "—") : P.money ? (v => v ? brl(v) : "—") : fmtHours })));
+  const cols = []; panels.forEach(P => (P.parts || P.series).forEach(sr => cols.push({ name: P.total ? (P.series.length > 1 ? sr.name : "Na conta de investimentos") : P.money ? "Investido no dia" : sr.name, vals: P.total ? sr.vals : P.money ? P.daily : sr.vals, fmt: P.total ? (v => v != null ? brl(v) : "—") : P.money ? (v => v ? brl(v) : "—") : P.pct ? (v => v != null ? Math.round(v * 100) + "%" : "—") : fmtHours })));
   const det = el("details", "lc-table"); det.appendChild(el("summary", null, "Ver em tabela"));
   const tb = el("table"), hr = el("tr"); hr.appendChild(el("th", null, "Dia")); cols.forEach(c => hr.appendChild(el("th", null, c.name))); const th = el("thead"); th.appendChild(hr); tb.appendChild(th);
   const tbody = el("tbody"); dates.map((d, i) => i).reverse().forEach(i => { const tr = el("tr"); tr.appendChild(el("td", null, fmtDate(dates[i]).slice(0, 5))); cols.forEach(c => tr.appendChild(el("td", null, c.fmt(c.vals[i])))); tbody.appendChild(tr); });
   tb.appendChild(tbody); const sc = el("div", "lc-tscroll"); sc.appendChild(tb); det.appendChild(sc); card.appendChild(det);
   const notes = ["Tempo dedicado a cada área por dia, contando o cronômetro que estiver rodando. Cada gráfico tem a sua escala: compare as áreas pela média de cada um."];
-  if (fis.some(a => a.id === "forca")) notes.push("Força: cada dia com treino anotado conta 1h30 de academia.");
+  if (panels.some(P => P.id === "forca" && P.pct)) notes.push("Força: nível de força em cada dia, a mesma conta de Força › Progresso (a maior carga de cada exercício nos 28 dias anteriores, comparada à média de quem treina com o seu peso); a linha cinza tracejada é essa média, 100%.");
+  else if (fis.some(a => a.id === "forca")) notes.push("Força: cada dia com treino anotado conta 1h30 de academia.");
   if (grA) notes.push("Graça: ritual marcado como feito sem cronômetro conta o tempo previsto dele.");
   if (eco && eco.total) notes.push("Economia: tudo o que há nas contas de investimento em cada dia: a corretora conectada pelo Open Finance (ativos + saldo disponível; uma foto por dia desde que foi conectada) mais o saldo que você salva nas outras contas, como Binance e CM Capital (vale até a próxima vez que você salvar).");
   else if (eco && eco.src === "tx") notes.push("Economia: soma dos aportes do período (lançamentos classificados como Aporte em investimento).");

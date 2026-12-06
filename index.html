@@ -8275,6 +8275,9 @@ function evoCard() {
     eco = { id: "financas", title: "Economia · investido", money: true, daily, src, series: [{ id: "financas", name: "Investido no período", color: HX_COLORS.financas, vals: cum }] };
     panels.push(eco);
   }
+  // ordem na grade (duas colunas): Inteligência e Estamina; Força e Economia (os dois comparativos); Missões e Graça
+  const ORD = ["inteligencia", "estamina", "forca", "financas", "missoes", "graca"];
+  panels.sort((a, b) => ORD.indexOf(a.id) - ORD.indexOf(b.id));
   if (!panels.length) { card.appendChild(el("p", "note muted", "Ainda não há tempo registrado. Use os cronômetros dos módulos e as linhas aparecem aqui.")); return card; }
   const mw = (document.getElementById("main") || document.body).clientWidth || 640, two = mw >= 700;
   const grid = el("div", "evo-grid" + (two ? " two" : ""));
@@ -9590,7 +9593,8 @@ function rtLateBox() {
   return box;
 }
 // depois de mudar o dia lógico: tudo passa a usar o novo "hoje" (datas guardadas na tela, como a do treino, também)
-function renderAfterDay() { location.reload(); }
+function appReload() { try { sessionStorage.setItem("stek-keeptab", "1"); } catch (e) {} location.reload(); }
+function renderAfterDay() { appReload(); }
 function rtFreeCard(R, nowMin) {
   const d = R.day; if (nowMin >= d.sleep) return null;
   const iso = todayISO(), F = rtFreeInfo(R, R.from), r = ensureRotina();
@@ -11433,7 +11437,9 @@ fMigrateLegacy();
 const savedProfile = readProfile();
 if (savedProfile) loadProfile(savedProfile);
 const startHash = location.hash;
-state.htab = HOME_TABS.some(t => "#" + t.id === startHash) ? startHash.slice(1) : HOME_DEF;
+// abrir o app vai sempre para Atributos; só a recarga do próprio app (versão nova, voltar ao dia anterior) mantém a aba
+let keepTab = false; try { keepTab = sessionStorage.getItem("stek-keeptab") === "1"; sessionStorage.removeItem("stek-keeptab"); } catch (e) {}
+state.htab = keepTab && HOME_TABS.some(t => "#" + t.id === startHash) ? startHash.slice(1) : HOME_DEF;
 history.replaceState(null, "", "#" + state.htab);
 renderHome();
 if (startHash.startsWith("#tarefa-")) rtGoTaskHash(startHash);
@@ -11445,7 +11451,7 @@ cloudStartup().then(() => { fLateMigrate(); fSerial(fPublish); });
 if ("serviceWorker" in navigator) {
   // Atualização: confere se há versão nova ao abrir e ao voltar para o app; quando a nova assume, recarrega uma vez.
   const hadController = !!navigator.serviceWorker.controller; let reloaded = false;
-  navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController && !reloaded) { reloaded = true; appReload(); } });
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
       reg.update().catch(() => {});

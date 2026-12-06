@@ -8178,13 +8178,7 @@ function evoCard() {
   const panels = [];
   const intA = area("inteligencia"); if (intA) panels.push({ id: "inteligencia", title: "Inteligência", series: [intA] });
   const fis = [area("estamina"), area("forca")].filter(Boolean);
-  if (fis.length === 2) { // uma linha só com o total; a cor diz quem foi maior no dia (Estamina: cor da Graça; Força: cor da Inteligência)
-    const [E, F] = fis, CE = HX_COLORS.graca, CF = HX_COLORS.inteligencia, C0 = "#9d8fbd";
-    const tot = dates.map((d, i) => E.vals[i] == null && F.vals[i] == null ? null : (E.vals[i] || 0) + (F.vals[i] || 0));
-    const seg = dates.map((d, i) => (E.vals[i] || 0) > (F.vals[i] || 0) ? CE : (F.vals[i] || 0) > (E.vals[i] || 0) ? CF : C0);
-    panels.push({ id: "fisico", title: "Estamina e Força", legendItems: [[CE, "Estamina maior no dia"], [CF, "Força maior no dia"], [C0, "Sem atividade"]], parts: fis,
-      series: [{ id: "fisico", name: "Total", color: CF, segColors: seg, vals: tot, tipRows: i => [[CE, fmtHours(E.vals[i]), "Estamina"], [CF, fmtHours(F.vals[i]), "Força"]] }] });
-  } else if (fis.length) panels.push({ id: "fisico", title: fis[0].name, series: fis });
+  fis.forEach(A => panels.push({ id: A.id, title: A.name, series: [A] })); // Estamina e Força em gráficos separados
   const grA = area("graca"); if (grA) panels.push({ id: "graca", title: "Graça", series: [grA] });
   const msA = area("missoes"); if (msA) panels.push({ id: "missoes", title: "Missões", series: [msA] });
   let eco = null;
@@ -8240,7 +8234,7 @@ function evoCard() {
   const tbody = el("tbody"); dates.map((d, i) => i).reverse().forEach(i => { const tr = el("tr"); tr.appendChild(el("td", null, fmtDate(dates[i]).slice(0, 5))); cols.forEach(c => tr.appendChild(el("td", null, c.fmt(c.vals[i])))); tbody.appendChild(tr); });
   tb.appendChild(tbody); const sc = el("div", "lc-tscroll"); sc.appendChild(tb); det.appendChild(sc); card.appendChild(det);
   const notes = ["Tempo dedicado a cada área por dia, contando o cronômetro que estiver rodando. Cada gráfico tem a sua escala: compare as áreas pela média de cada um."];
-  if (fis.some(a => a.id === "forca")) notes.push("Força: cada dia com treino anotado conta 1h30 de academia." + (fis.length === 2 ? " Estamina e Força: a linha é o total das duas; a cor mostra qual foi maior no dia." : ""));
+  if (fis.some(a => a.id === "forca")) notes.push("Força: cada dia com treino anotado conta 1h30 de academia.");
   if (grA) notes.push("Graça: ritual marcado como feito sem cronômetro conta o tempo previsto dele.");
   if (eco && eco.total) notes.push("Economia: tudo o que há nas contas de investimento em cada dia: a corretora conectada pelo Open Finance (ativos + saldo disponível; uma foto por dia desde que foi conectada) mais o saldo que você salva nas outras contas, como Binance e CM Capital (vale até a próxima vez que você salvar).");
   else if (eco && eco.src === "tx") notes.push("Economia: soma dos aportes do período (lançamentos classificados como Aporte em investimento).");

@@ -8275,8 +8275,8 @@ function evoCard() {
     eco = { id: "financas", title: "Economia · investido", money: true, daily, src, series: [{ id: "financas", name: "Investido no período", color: HX_COLORS.financas, vals: cum }] };
     panels.push(eco);
   }
-  // ordem na grade (duas colunas): Inteligência e Estamina; Força e Economia (os dois comparativos); Missões e Graça
-  const ORD = ["inteligencia", "estamina", "forca", "financas", "missoes", "graca"];
+  // ordem na grade (duas colunas): Inteligência e Estamina; Missões e Graça; Força e Economia (os dois comparativos)
+  const ORD = ["inteligencia", "estamina", "missoes", "graca", "forca", "financas"];
   panels.sort((a, b) => ORD.indexOf(a.id) - ORD.indexOf(b.id));
   if (!panels.length) { card.appendChild(el("p", "note muted", "Ainda não há tempo registrado. Use os cronômetros dos módulos e as linhas aparecem aqui.")); return card; }
   const mw = (document.getElementById("main") || document.body).clientWidth || 640, two = mw >= 700;

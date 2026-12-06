@@ -7469,9 +7469,9 @@ function moduleStatus(m) {
   return { cls: "ok", text: "Sem pendências" };
 }
 
-// Tela inicial em três abas: Início (módulos), Rotina (de hoje) e Atributos (nível e hexágono)
-const HOME_TABS = [{ id: "inicio", label: "Início" }, { id: "rotina", label: "Rotina" }, { id: "atributos", label: "Atributos" }, { id: "metas", label: "Metas" }];
-const HOME_DEF = "rotina"; // aba em que o app abre (e para onde o logo leva quando já está na tela inicial)
+// ordem das abas: Atributos (abre o app), Rotina, Módulos (a antiga Início; o id continua "inicio" para os links antigos) e Metas
+const HOME_TABS = [{ id: "atributos", label: "Atributos" }, { id: "rotina", label: "Rotina" }, { id: "inicio", label: "Módulos" }, { id: "metas", label: "Metas" }];
+const HOME_DEF = "atributos"; // aba em que o app abre (e para onde o logo leva quando já está na tela inicial)
 function renderHome() {
   state.view = "home"; document.body.dataset.view = "home";
   ctMount();
@@ -7481,6 +7481,7 @@ function renderHome() {
   if (!sel || !document.getElementById("tab-atributos") || sel.getAttribute("aria-selected") !== "true") renderTabs();
   const main = document.getElementById("main"); main.innerHTML = "";
   if (state.htab === "atributos") {
+    { const lb = rtLateBox(); if (lb) main.appendChild(lb); }
     if (!hexUI.edit) main.appendChild(xpCard());
     main.appendChild(hexCard());
     if (!hexUI.edit) main.appendChild(evoCard());
@@ -7490,7 +7491,7 @@ function renderHome() {
   if (state.htab === "metas") { renderMetas(main); return; }
   const now = todayDate();
   const head = el("div", "wk-head");
-  head.append(el("h2", null, "Início"), el("p", null, WEEKDAYS[now.getDay()].replace(/^./, c => c.toUpperCase()) + ", " + now.getDate() + " de " + MONTHS[now.getMonth()] + ". Toque num módulo para entrar ou na seta para ver as pendências."));
+  head.append(el("h2", null, "Módulos"), el("p", null, WEEKDAYS[now.getDay()].replace(/^./, c => c.toUpperCase()) + ", " + now.getDate() + " de " + MONTHS[now.getMonth()] + ". Toque num módulo para entrar ou na seta para ver as pendências."));
   main.appendChild(head);
   { const lb = rtLateBox(); if (lb) main.appendChild(lb); }
   if (!loggedIn()) {
@@ -8261,7 +8262,9 @@ function evoCard() {
     const MV = (fin.invest.man ? manAccts() : []).map(a => manMoves(a)).filter(mv => mv.length);
     const apt = dates.map((d, i) => { const has = AC[i] != null || MV.some(mv => mv.some(m => m.date <= d)); if (!has) return null; return r2((AC[i] || 0) + MV.reduce((t, mv) => t + mv.filter(m => m.date <= d).reduce((u, m) => u + (m.k === "in" ? m.amount : -m.amount), 0), 0)); });
     const sg = v => (v >= 0 ? "+" : "−") + brl(Math.abs(v));
-    eco = { id: "financas", title: "Economia · investimentos", money: true, total: true, T: tot, A: apt, partsAt, series: [
+    const GRAYD = "repeating-linear-gradient(90deg, #9d8fbd 0 4px, transparent 4px 7px)", li0 = tot.map((v, i) => v != null ? i : -1).filter(i => i >= 0).pop();
+    eco = { id: "financas", title: "Economia · investimentos", money: true, total: true, T: tot, A: apt, partsAt,
+      legendItems: [["#b07cff", "Total nas contas" + (li0 != null ? " (" + brl(tot[li0]) + ")" : "")], [GRAYD, "Total aportado" + (li0 != null && apt[li0] != null ? " (" + brl(apt[li0]) + ")" : "")]], series: [
       { id: "financas", name: "Total nas contas", color: "#b07cff", top: true, vals: tot,
         tipRows: i => partsAt(i).map(([n, v]) => ["transparent", brl(v), n]).concat(tot[i] != null && apt[i] != null ? [["transparent", sg(tot[i] - apt[i]), "rendimento"]] : []) },
       // tracejada e por cima: quando o saldo está igual ao aportado, as duas continuam visíveis
@@ -8280,19 +8283,18 @@ function evoCard() {
     const hd = el("div", "evo-ph");
     if (P.series.length === 1 && !P.legendItems) { const sw = el("span", "lc-sw"); sw.style.background = P.series[0].color; hd.appendChild(sw); }
     hd.appendChild(el("b", null, P.title));
-    if (P.total) { const li = P.T.map((v, i) => v != null ? i : -1).filter(i => i >= 0).pop(); if (li != null) { const ps = P.partsAt(li); hd.appendChild(el("span", null, "hoje " + brl(P.T[li]) + (ps.length > 1 ? " (" + ps.map(([n, v]) => n + " " + brl(v)).join(" + ") + ")" : ps.length ? " (" + ps[0][2] + ")" : ""))); } }
+    if (P.total) { const li = P.T.map((v, i) => v != null ? i : -1).filter(i => i >= 0).pop(); if (li != null) { const a = P.A ? P.A[li] : null, g = a != null ? P.T[li] - a : null; hd.appendChild(el("span", null, (li === P.T.length - 1 ? "hoje " : fmtDate(dates[li]).slice(0, 5) + ": ") + brl(P.T[li]) + (g != null ? " · rendimento " + (g >= 0 ? "+" : "−") + brl(Math.abs(g)) : ""))); } }
     else if (P.money) hd.appendChild(el("span", null, brl(P.series[0].vals[P.series[0].vals.length - 1]) + " no período · hoje " + brl(P.daily[P.daily.length - 1])));
     else if (P.pct) { const v = P.series[0].vals, li = v.map((x, i) => x != null ? i : -1).filter(i => i >= 0).pop(), z = v[li], dz = Math.round((z - 1) * 100); hd.appendChild(el("span", null, (li === v.length - 1 ? "hoje " : fmtDate(dates[li]).slice(0, 5) + ": ") + Math.round(z * 100) + "% · " + (dz === 0 ? "igual à média" : Math.abs(dz) + "% " + (dz > 0 ? "acima" : "abaixo") + " da média"))); }
     else if (P.series.length === 1) hd.appendChild(el("span", null, "média " + fmtHours(avgOf(P.series[0].vals)) + " por dia · hoje " + fmtHours(P.series[0].vals[P.series[0].vals.length - 1])));
     else hd.appendChild(el("span", null, "hoje " + P.series.map(sr => sr.name + " " + fmtHours(sr.vals[sr.vals.length - 1])).join(" · ")));
-    if (P.total && P.A) { const li = P.T.map((v, i) => v != null ? i : -1).filter(i => i >= 0).pop(); if (li != null && P.A[li] != null) { const g = P.T[li] - P.A[li]; hd.appendChild(el("span", null, "aportado " + brl(P.A[li]) + " · rendimento " + (g >= 0 ? "+" : "−") + brl(Math.abs(g)))); } }
-    if (P.total) { const fi = P.T.findIndex(v => v != null); if (fi < 0) hd.appendChild(el("span", "evo-hint", "Ainda sem saldo: toque em Atualizar agora ou salve o saldo das contas em Economia › Investimentos.")); else if (fi > 0) hd.appendChild(el("span", "evo-hint", "A linha começa em " + fmtDate(dates[fi]).slice(0, 5) + ", o primeiro dia com saldo.")); }
+    if (P.total) { const fi = P.T.findIndex(v => v != null); if (fi < 0) hd.appendChild(el("span", "evo-hint", "Ainda sem saldo: toque em Atualizar agora ou salve o saldo das contas em Economia › Investimentos.")); }
     else if (P.money && !P.src) hd.appendChild(el("span", "evo-hint", "Nenhum aporte ainda: conecte a corretora em Economia › Investimentos ou classifique as transferências para ela como Aporte em investimento (Economia › Pendentes)."));
     panel.appendChild(hd);
     panel.appendChild(lineChart(P.pct
       ? { dates, series: P.series, ref: 1, minTop: 1.5, legendItems: P.legendItems, h: 150, width: two ? mw / 2 - 10 : mw, noTable: true, idp: "evo-" + P.id + "-", label: "Nível de força comparado à média de quem treina com o seu peso" }
       : P.money
-      ? { dates, series: P.series, money: true, fmt: fmtMoneyShort, tipFmt: P.total ? brl : v => brl(v) + " até o dia", ref: null, h: 150, width: two ? mw / 2 - 10 : mw, noTable: true, idp: "evo-" + P.id + "-", label: P.total ? "Total na conta de investimentos" : "Dinheiro investido no período" }
+      ? { dates, series: P.series, money: true, fmt: fmtMoneyShort, tipFmt: P.total ? brl : v => brl(v) + " até o dia", legendItems: P.legendItems, ref: null, h: 150, width: two ? mw / 2 - 10 : mw, noTable: true, idp: "evo-" + P.id + "-", label: P.total ? "Total na conta de investimentos" : "Dinheiro investido no período" }
       : { dates, series: P.series, hours: true, fmt: fmtHours, legendItems: P.legendItems, legendVal: sr => "média " + fmtHours(avgOf(sr.vals)) + "/dia", ref: null, h: 150, width: two ? mw / 2 - 10 : mw, noTable: true, idp: "evo-" + P.id + "-", label: "Horas dedicadas por dia em " + P.title }));
     grid.appendChild(panel);
   });
@@ -8576,7 +8578,7 @@ function penBox(P, idp) {
   s.appendChild(ul);
   return s;
 }
-// penalidades de hoje como pendências do módulo (cards da aba Início)
+// penalidades de hoje como pendências do módulo (cards da aba Módulos)
 function penTasks(id) {
   return penToday().filter(p => p.mod === id).map(p => ({ id: "task-" + p.key, title: "Penalidade: " + p.title, label: p.done ? "Feito" : "Falta", sub: p.txt, pct: p.pct, complete: p.done,
     go: () => {
@@ -10287,7 +10289,7 @@ function allowedModules() {
 }
 function modAllowed(id) { return allowedModules().includes(id); }
 /* ---------- Meus atributos ----------
-   Cada pessoa escolhe em Conta quais módulos quer usar. Desligado, o módulo some do Início, da Rotina,
+   Cada pessoa escolhe em Conta quais módulos quer usar. Desligado, o módulo some de Módulos, da Rotina,
    das pendências, do XP, da penalidade e do gráfico; os dados ficam guardados. perfil.offLog guarda os
    períodos desligados ({ id, from, to }), para o XP dos dias passados não mudar. */
 function modOffLog() { return perfil && Array.isArray(perfil.offLog) ? perfil.offLog : []; }
@@ -10305,7 +10307,7 @@ let modsMsg = null;
 function modsSection() {
   const s = el("section", "guide"); s.id = "meus-atributos";
   s.appendChild(el("h3", null, "Meus atributos"));
-  s.appendChild(el("p", "note muted", "Escolha o que você quer evoluir. O que ficar desligado some do Início, da Rotina, das pendências, do XP, da missão de penalidade e do gráfico de atributos. Seus dados ficam guardados: é só ligar de novo quando quiser."));
+  s.appendChild(el("p", "note muted", "Escolha o que você quer evoluir. O que ficar desligado some de Módulos, da Rotina, das pendências, do XP, da missão de penalidade e do gráfico de atributos. Seus dados ficam guardados: é só ligar de novo quando quiser."));
   const avail = MODULES.filter(m => modAllowed(m.id)), onN = avail.filter(m => modOn(m.id)).length;
   const ul = el("div", "mods-pick");
   avail.forEach(m => {
@@ -10314,7 +10316,7 @@ function modsSection() {
     b.append(el("span", "mod-pick-n", m.name), el("span", "mod-pick-d", m.desc), el("span", "mod-pick-s", on ? "Ligado" : "Desligado"));
     b.addEventListener("click", () => {
       if (on && onN <= 1) { modsMsg = ["Deixe pelo menos um atributo ligado.", "err"]; renderConta(); return; }
-      setModOn(m.id, !on); modsMsg = [m.name + (on ? " desligado. Ele sumiu do Início, da Rotina e do XP." : " ligado de novo."), "ok"];
+      setModOn(m.id, !on); modsMsg = [m.name + (on ? " desligado. Ele sumiu de Módulos, da Rotina e do XP." : " ligado de novo."), "ok"];
       renderConta(); const n = document.getElementById("modon-" + m.id); if (n) n.focus();
     });
     ul.appendChild(b);

@@ -712,7 +712,14 @@ ol.steps a { color: var(--accent); }
 .rt-homesec { display: grid; gap: 12px; }
 .rt-homesec .wk-head { margin-bottom: 0; }
 .rt-headbtns { margin: 6px 0 4px; }
-.rt-row { grid-template-areas: "main conc" "links links" "act skip"; }
+.rt-row { grid-template-areas: "main conc" "links links" "act skip" "when when"; }
+.rt-row.fixed.fx { grid-template-areas: "main conc" "act act" "when when"; }
+.rt-when { grid-area: when; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 0 10px 10px 124px; font-size: 12px; }
+.rt-when .linkbtn { font-size: 12px; color: var(--muted); }
+.rt-when label { font: 600 11px var(--font-display); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.rt-when input { width: 84px; }
+.rt-when .btn { padding: 6px 12px; font-size: 12px; }
+.rt-when-msg:empty { display: none; }
 .rt-row > .rt-main { grid-area: main; }
 .rt-row > .rt-skip { grid-area: skip; justify-self: end; align-self: center; margin-bottom: 12px; }
 .rt-row > .rt-conc { grid-area: conc; justify-self: end; align-self: start; margin-top: 12px; }
@@ -723,7 +730,7 @@ ol.steps a { color: var(--accent); }
 .rt-target { animation: rtflash 2.6s ease-out; }
 @keyframes rtflash { 0%, 55% { box-shadow: 0 0 0 2px var(--accent), 0 0 22px rgba(166, 107, 255, .75); } 100% { box-shadow: none; } }
 @media (prefers-reduced-motion: reduce) { .rt-target { animation: none; outline: 2px solid var(--accent); } }
-@media (max-width: 420px) { .rt-links { padding-left: 110px; } }
+@media (max-width: 420px) { .rt-links, .rt-when { padding-left: 110px; } }
 .rt-act { grid-area: act; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 2px 10px 12px 124px; }
 .rt-act .btn { padding: 8px 14px; }
 .rt-pickq { color: var(--muted); font-size: 14px; }
@@ -8689,7 +8696,18 @@ function rt() {
   const r = rotina || {};
   return { wake: Object.assign({}, ROT_DEF.wake, r.wake), sleep: Object.assign({}, ROT_DEF.sleep, r.sleep), work: Object.assign({}, ROT_DEF.work, r.work),
     treino: r.treino || ROT_DEF.treino, fixed: Array.isArray(r.fixed) ? r.fixed : [], skip: r.skip || {}, done: r.done || {}, set: !!(r.wake || r.sleep),
-    extWake: r.extWake ?? 30, extSleep: r.extSleep ?? 60, sleepDay: r.sleepDay && r.sleepDay.d ? r.sleepDay : null };
+    extWake: r.extWake ?? 30, extSleep: r.extSleep ?? 60, sleepDay: r.sleepDay && r.sleepDay.d ? r.sleepDay : null, pins: r.pins || {} };
+}
+/* "Mudar horário": hora escolhida para uma tarefa só naquele dia; o resto da Rotina se reorganiza em volta.
+   pins[dia][chave] = "HH:MM"; chave = "fx-<id>" (compromisso) ou a chave da tarefa do módulo (trabalho, estudo, forca…).
+   Hora antes de acordar (ex.: 01:00 numa noite em que você dorme tarde) conta como depois da meia-noite. */
+function rtPin(iso, key, wake) { const p = rt().pins[iso], m = p && p[key] != null ? hmToMin(p[key]) : null; return m == null ? null : wake != null && m < wake ? m + 1440 : m; }
+function rtSetPin(iso, key, hm) {
+  const r = ensureRotina(); r.pins = r.pins || {}; const d = r.pins[iso] = r.pins[iso] || {};
+  if (hm == null) delete d[key]; else d[key] = hm;
+  if (!Object.keys(d).length) delete r.pins[iso];
+  const cut = addDaysISO(todayISO(), -30); Object.keys(r.pins).forEach(k => { if (k < cut) delete r.pins[k]; });
+  saveRotina();
 }
 // "Hoje vou dormir às…": vale só para o dia escolhido; null = horário normal
 function rtSleepOv(iso) { const s = rt().sleepDay; return s && s.d === iso ? hmToMin(s.hm) : null; }
@@ -8723,16 +8741,20 @@ function rtBase(iso) {
   const ov = rtSleepOv(iso);
   const wake = hmToMin(c.wake[we]) ?? 420; let sleep = ov != null ? ov : hmToMin(c.sleep[we]) ?? 1380; if (sleep <= wake) sleep += 1440;
   const mine = c.fixed.filter(f => (f.days || []).includes(dow));
+  const pinOf = f => rtPin(iso, "fx-" + f.id, wake);
   const fixed = mine.filter(f => !f.kind || f.kind === "fixo").map(f => {
     const a = hmToMin(f.start), b0 = hmToMin(f.end); if (a == null || b0 == null) return null;
-    return { a, b: b0 <= a ? b0 + 1440 : b0, name: f.name, id: f.id };
+    const b = b0 <= a ? b0 + 1440 : b0, pin = pinOf(f);
+    return pin != null ? { a: pin, b: pin + (b - a), name: f.name, id: f.id, pinned: true, normal: f.start } : { a, b, name: f.name, id: f.id };
   }).filter(Boolean).sort((x, y) => x.a - y.a);
   const durOf = f => { const lf = fxLearned(f.id); return lf ? lf.min : Math.max(5, Math.round(Number(f.dur) || 30)); };
-  const anc = mine.filter(f => f.kind === "wake" || f.kind === "sleep").map(f => ({ id: f.id, name: f.name, dur: durOf(f), anchor: f.kind }));
+  const anc = mine.filter(f => (f.kind === "wake" || f.kind === "sleep") && pinOf(f) == null).map(f => ({ id: f.id, name: f.name, dur: durOf(f), anchor: f.kind }));
   const ap = rtAnchorPos(fixed, anc, wake, sleep), ancBusy = anc.map(f => ({ a: ap[f.id].a, b: ap[f.id].a + f.dur }));
   const flex = mine.filter(f => ["flex", "wake", "sleep"].includes(f.kind)).map(f => {
     const cfgDur = Math.max(5, Math.round(Number(f.dur) || 30)), lf = fxLearned(f.id), dur = lf ? lf.min : cfgDur; // aprende com o tempo que você leva de fato
     const learned = lf && lf.min !== cfgDur ? { from: cfgDur, n: lf.n } : null;
+    const pin = pinOf(f);
+    if (pin != null) return { id: f.id, name: f.name, dur, ideal: pin, pinned: true, normal: f.kind === "flex" ? f.start : f.kind, learned, pos: [pin] };
     if (f.kind !== "flex") return { id: f.id, name: f.name, dur, anchor: f.kind, learned };
     const ideal = hmToMin(f.start); if (ideal == null) return null;
     const sh = Number(f.shift) || 60, valid = [];
@@ -8763,8 +8785,8 @@ function rtDay(iso, cfg) {
   B.flex.forEach(f => {
     let a;
     if (f.anchor) a = pos[f.id].a;
-    else a = cfg.flex && cfg.flex[f.id] != null ? cfg.flex[f.id] : f.pos[0];
-    busy.push({ a, b: a + f.dur, name: f.name, id: f.id, flex: f.anchor || "flex", ideal: f.ideal, learned: f.learned, by: f.anchor ? pos[f.id].by : null });
+    else a = !f.pinned && cfg.flex && cfg.flex[f.id] != null ? cfg.flex[f.id] : f.pos[0];
+    busy.push({ a, b: a + f.dur, name: f.name, id: f.id, flex: f.pinned ? "pin" : f.anchor || "flex", pinned: !!f.pinned, normal: f.normal, ideal: f.ideal, learned: f.learned, by: f.anchor ? pos[f.id].by : null });
   });
   busy.sort((x, y) => x.a - y.a);
   let free = [[wake, sleep]]; busy.forEach(f => { free = rtCut(free, f.a, f.b); });
@@ -9043,15 +9065,20 @@ function rtSchedule(iso, items, from, cfg) {
     const ch = it.split ? Math.min(it.split, pr.rem) : it.dur;
     blocks.push({ s: base.s, e: base.s + ch, it, part: it.split ? pr.part++ : undefined }); pr.rem -= ch;
   });
-  let foco = order.find(it => it.beforeStudy && !it.running) || null;
-  order.filter(it => !(it.running && !it.split) && !it.optional && !it.beforeStudy).forEach(it => {
+  const pinAt = it => rtPin(iso, it.key, d.wake), pinned = order.filter(it => !it.running && pinAt(it) != null);
+  let foco = order.find(it => it.beforeStudy && !it.running && !pinned.includes(it)) || null;
+  pinned.forEach(it => {
+    const w = [pinAt(it), dayWin[1]];
+    if (it.split) { if (it.key === "estudo") foco = many(it, foco, w); else many(it, null, w); } else one(it, w);
+  });
+  order.filter(it => !(it.running && !it.split) && !it.optional && !it.beforeStudy && !pinned.includes(it)).forEach(it => {
     if (it.key === "cardio" && it.afterForca) { const fb = blocks.find(b => b.it.key === "forca"); one(it, fb ? [fb.e, fb.e + 120] : null); return; }
     if (it.key === "estudo") { foco = many(it, foco); return; }
     if (it.split) many(it); else one(it);
   });
   // foco sem estudo hoje (ou sem espaço colado): vai para onde couber
   if (foco) one(foco);
-  order.filter(it => it.optional && !it.running).forEach(it => { const fb = blocks.find(b => b.it.key === "forca"); const s = take(it.dur, it.afterForca && fb ? [fb.e, fb.e + 120] : (it.win || dayWin), false, 5); if (s != null) blocks.push({ s, e: s + it.dur, it }); });
+  order.filter(it => it.optional && !it.running && !pinned.includes(it)).forEach(it => { const fb = blocks.find(b => b.it.key === "forca"); const s = take(it.dur, it.afterForca && fb ? [fb.e, fb.e + 120] : (it.win || dayWin), false, 5); if (s != null) blocks.push({ s, e: s + it.dur, it }); });
   // distribui as missões pelos blocos de trabalho, na ordem
   const wb = blocks.filter(b => b.it.key === "trabalho").sort((a, b) => a.s - b.s), ms = ((items.find(x => x.key === "trabalho") || {}).missions || []).map(x => Object.assign({}, x, { rem: x.need }));
   wb.forEach(b => { let room = b.e - b.s; b.missions = []; while (room > 0 && ms.length) { const m = ms[0], use = Math.min(room, m.rem); b.missions.push({ t: m.t, min: use, cobrar: m.cobrar }); m.rem -= use; room -= use; if (m.rem <= 0) ms.shift(); } });
@@ -9621,6 +9648,34 @@ function rtFreeCard(R, nowMin) {
   sec.appendChild(rtSleepCtl(R));
   return sec;
 }
+const rtWhenUI = { key: null, msg: "" };
+function rtWhenCtl(key, s, pinned, normal) {
+  const box = el("div", "rt-when"); box.id = "rt-when-" + key;
+  if (rtWhenUI.key === key) {
+    const l = el("label", null, "Fazer hoje às"), i = el("input"); i.id = "rt-when-in-" + key; l.htmlFor = i.id; hmInput(i); i.value = minToHM(s);
+    const ok = el("button", "btn", "Mudar"); ok.type = "button"; ok.id = "rt-when-ok-" + key;
+    const cc = el("button", "btn ghost", "Cancelar"); cc.type = "button"; cc.id = "rt-when-cancel-" + key;
+    const msg = el("span", "note rt-when-msg", rtWhenUI.msg || ""); msg.setAttribute("aria-live", "polite");
+    const apply = () => {
+      const m = hmToMin(i.value);
+      if (m == null) { rtWhenUI.msg = "Digite o horário, ex.: 1430 para 14:30."; msg.textContent = rtWhenUI.msg; return; }
+      rtWhenUI.key = null; rtWhenUI.msg = ""; rtSetPin(todayISO(), key, minToHM(m)); rtRefresh("rt-when-btn-" + key);
+    };
+    ok.addEventListener("click", apply); i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); apply(); } if (e.key === "Escape") { rtWhenUI.key = null; rtRefresh("rt-when-btn-" + key); } });
+    cc.addEventListener("click", () => { rtWhenUI.key = null; rtWhenUI.msg = ""; rtRefresh("rt-when-btn-" + key); });
+    box.append(l, i, ok, cc, msg);
+    return box;
+  }
+  const b = el("button", "linkbtn", "Mudar horário"); b.type = "button"; b.id = "rt-when-btn-" + key;
+  b.addEventListener("click", () => { rtWhenUI.key = key; rtWhenUI.msg = ""; rtRefresh("rt-when-in-" + key); });
+  box.appendChild(b);
+  if (pinned) {
+    const r = el("button", "linkbtn", "Voltar ao horário normal"); r.type = "button"; r.id = "rt-when-reset-" + key;
+    r.addEventListener("click", () => { rtSetPin(todayISO(), key, null); rtRefresh("rt-when-btn-" + key); });
+    box.appendChild(r);
+  }
+  return box;
+}
 function rtTodayNodes(R, nowMin) {
   const out = [], d = R.day;
   const pgs = rtProgress(R.dem.prog || {}, R.dem.skipped, R); if (pgs) out.push(pgs);
@@ -9664,7 +9719,8 @@ function rtTodayNodes(R, nowMin) {
     else { time.append(el("b", null, running ? "Agora" : minToHM(s0)), el("span", "rt-end", "até " + minToHM(e0))); time.setAttribute("aria-label", (running ? "agora" : "das " + minToHM(s0)) + " até " + minToHM(e0)); }
     if (r.f) {
       const f = r.f, frun = !!(fxRun() && fxRun().fid === f.id), fsec = fxSecToday(f.id);
-      let fs = f.flex === "flex" ? (f.a !== f.ideal ? "Remanejado: o ideal era " + minToHM(f.ideal) : "Horário flexível") : f.flex === "wake" ? "Ao acordar" : f.flex === "sleep" ? "Antes de dormir" : "Compromisso fixo";
+      const nm = f.normal === "wake" ? "ao acordar" : f.normal === "sleep" ? "antes de dormir" : f.normal;
+      let fs = f.pinned ? "Horário escolhido para hoje" + (nm ? " (o normal é " + nm + ")" : "") : f.flex === "flex" ? (f.a !== f.ideal ? "Remanejado: o ideal era " + minToHM(f.ideal) : "Horário flexível") : f.flex === "wake" ? "Ao acordar" : f.flex === "sleep" ? "Antes de dormir" : "Compromisso fixo";
       if (f.learned) fs += " · " + rtDur(f.b - f.a) + " pelo tempo que você costuma levar (era " + rtDur(f.learned.from) + ")";
       if (r.past) fs += " · passou do horário";
       if (frun) { li.className = "rt-row fx run"; time.firstChild.textContent = "Agora"; } else { li.classList.add("fx"); if (r.past) li.classList.add("past"); }
@@ -9690,6 +9746,7 @@ function rtTodayNodes(R, nowMin) {
         rz.addEventListener("click", () => { const r = ensureRotina(); if (r.fpause) delete r.fpause[f.id]; saveRotina(); rtRefresh("rt-fx-" + f.id + "-start"); });
         pz.appendChild(rz); tx.appendChild(pz);
       }
+      if (!frun && !r.over) li.appendChild(rtWhenCtl("fx-" + f.id, f.a, f.pinned, f.normal));
       tl.appendChild(li); return;
     }
     const it = r.b.it, suf = it.key + (r.b.part ? "-" + r.b.part : ""); li.id = "rt-" + suf;
@@ -9721,8 +9778,11 @@ function rtTodayNodes(R, nowMin) {
       });
       if (imCfg().teste && r.e - r.s >= 20) tx.appendChild(el("span", "rt-sub", "Últimos " + imR().test + " min: teste de memória (sem olhar o material), depois corrija."));
     } else if (it.sub) tx.appendChild(el("span", "rt-sub", it.sub));
+    const itPin = rtPin(todayISO(), it.key) != null;
+    if (itPin && !r.b.part) tx.appendChild(el("span", "rt-sub", "Horário escolhido para hoje"));
     if (isNow && !running) tx.appendChild(el("span", "st pend rt-now", "Agora"));
     btn.appendChild(tx); btn.addEventListener("click", go); li.appendChild(btn);
+    if (!r.over && !r.b.part && !running && !it.running) li.appendChild(rtWhenCtl(it.key, r.s, itPin));
     if (it.lock && it.lockNote) tx.appendChild(el("span", "rt-sub rt-lock-in", it.lockNote));
     if (it.lock) { if (!it.lockNote) li.appendChild(el("span", "rt-lock-note", "Só conclui salvando o saldo.")); }
     else if (!r.b.part || (r.over && !R.blocks.some(b => b.it === it && !b.part))) {

@@ -8632,28 +8632,62 @@ function penList(iso, st, prevMods) {
   return out;
 }
 function penToday() { return penList(todayISO(), xpStarts()); }
-/* XP por módulo: cada módulo ganha o próprio XP no dia e tem o próprio nível; o nível geral é a média dos níveis, arredondada.
-   Módulo abaixo do mínimo (ou com a penalidade dele pendente) não ganha XP naquele dia, sem afetar os outros.
-   - XP do módulo no dia: mínimo = 100; 100% = 200; no meio, proporcional. Dia sem nada a fazer no módulo conta como 100%.
-   - Penalidade cumprida: o XP do módulo dobra. Inteligência (desde 02/12): 100% das matérias 2×; penalidade cumprida 1,5×;
-     as duas 2,5×. Missões (desde 12/12): trabalhar 1h ou mais num dia sem trabalho, 1,5×.
+/* XP por tempo e esforço. Do dia, 8h são inevitáveis (6h de sono, 1h de alimentação, 1h de necessidades básicas); as outras
+   16h podem ir para os módulos. Cada hora num módulo vale 100 XP: o máximo do dia, sem os bônus, é 1.600 XP.
+   - Tempo de cada módulo (o mesmo do gráfico de Dedicação): Inteligência, estudo; Estamina, cardio + foco; Força, 1h30 de
+     academia proporcional aos exercícios feitos; Graça, rituais (marcado sem cronômetro conta o tempo previsto); Missões,
+     trabalho; Economia, 1 min por lançamento classificado ou saldo salvo no dia.
+   - Se a soma passar de 16h (ex.: estudar durante o trabalho), o tempo de todos é reduzido na mesma proporção até 16h.
+   - Abaixo do mínimo, ou com a penalidade do módulo pendente, aquele módulo fica sem XP no dia (os outros não mudam).
+   - Bônus (as regras de antes) só valem sobre o tempo que passa do mínimo do módulo. Inteligência: 100% das matérias 2×,
+     penalidade cumprida 1,5×, as duas 2,5×. Outros módulos: penalidade cumprida 2×. Missões: 1h ou mais num dia sem
+     trabalho, 1,5× (sem meta, todo o tempo passa do mínimo).
+   - Cada módulo tem o próprio nível; o nível geral é a média dos níveis, arredondada.
    - Dias a partir de XP_FREEZE ficam guardados (actlog.xp) quando passam de ontem: mudar metas ou planos depois não mexe no
      passado. Ontem continua aberto para anotar algo esquecido. */
-const XP_FREEZE = "2026-12-12";
-function xpModXp(m, iso, pen) {
+const XP_FREEZE = "2026-12-12", XP_HOUR = 100, XP_DAY_HOURS = 16, XP_DAY_MAX = XP_HOUR * XP_DAY_HOURS;
+function xpHours(id, iso) {
+  if (id === "financas") {
+    if (!fin) return 0;
+    const n = fin.tx.filter(t => t.status === "done" && t.doneAt === iso).length;
+    const sv = fin.invest && fin.invest.man ? manAccts().reduce((a, x) => a + (x.vals || []).filter(v => v.date === iso).length, 0) : 0;
+    return (n + sv) / 60;
+  }
+  if (id === "forca") {
+    if (!profileId || !hasEntries(iso)) return 0;
+    const wo = rtWorkout(iso), rec = (state.logs[iso] && state.logs[iso].e) || {};
+    const fr = wo && wo.w ? wo.w.ex.filter(x => exerciseDone(rec[x.id])).length / Math.max(1, wo.w.ex.length) : 1;
+    return FORCA_DIA_SEC * Math.min(1, fr) / 3600;
+  }
+  const A = AREA_SEC[id]; return A ? A.sec(iso) / 3600 : 0;
+}
+// tempo do mínimo de cada módulo (o que passar disso recebe os bônus)
+function xpMinHours(id, iso) {
+  if (id === "inteligencia") return goalSec(iso) / 3600;
+  if (id === "missoes") return msWorkDay(iso) ? msGoalSec(iso) / 3600 : 0;
+  if (id === "estamina") { const cp = cardioPlan(iso), fg = stGoalsAt(iso).focusMin; return (cp.optional ? 0 : Math.min(cp.target, fg)) / 60; }
+  if (id === "forca") return FORCA_DIA_SEC * FORCA_OK / 3600;
+  if (id === "graca") { const c = grData().rituals.reduce((a, r) => a + (grRec(iso, r.id).count || 0), 0); return c ? grDaySec(iso) / c / 3600 : 0; }
+  return 0;
+}
+function xpModXp(m, iso, pen, k) {
   const mp = pen.filter(x => x.mod === m.id), pd = mp.length > 0 && mp.every(x => x.done);
-  if (!m.min || (mp.length && !pd)) return { xp: 0, mult: 1, mp, pd };
+  const h = xpHours(m.id, iso) * k, mh = xpMinHours(m.id, iso), inMin = Math.min(h, mh), extra = Math.max(0, h - mh);
+  const base = { h, mh, inMin, extra, k, mp, pd, mult: 1 };
+  if (!m.min || (mp.length && !pd)) return Object.assign(base, { xp: 0 });
   let mult = 1;
-  if (m.id === "inteligencia" && iso >= INTEL_V3) { if (!m.none) mult = m.full ? (pd ? 2.5 : 2) : pd ? 1.5 : 1; else if (pd) mult = 1.5; }
+  if (m.id === "inteligencia" && iso >= INTEL_V3) mult = m.full && !m.none ? (pd ? 2.5 : 2) : pd ? 1.5 : 1;
   else { if (m.id === "inteligencia" && iso >= INTEL_V2 && m.full) mult = 1.5; if (pd) mult *= 2; }
   if (m.id === "missoes" && iso >= MS_V2 && m.none && modOn("missoes") && mis && msDaySec(iso) >= 3600) mult *= 1.5;
-  return { xp: Math.round((100 + 100 * Math.max(0, Math.min(1, m.p || 0))) * mult), mult, mp, pd };
+  return Object.assign(base, { mult, xp: Math.round(XP_HOUR * (inMin + extra * mult)) });
 }
 function xpDay(iso, st, prev) {
   const mods = Object.keys(XP_NAMES).filter(id => st[id] && iso >= st[id] && !modUserOff(id, iso)).map(id => Object.assign({ id, name: XP_NAMES[id] }, xpMod(id, iso))).filter(m => m.txt != null);
   const pen = penList(iso, st, prev ? prev.mods : null), penOk = pen.every(p => p.done);
-  mods.forEach(m => Object.assign(m, xpModXp(m, iso, pen)));
-  return { xp: mods.reduce((a, m) => a + m.xp, 0), mods, ok: mods.length > 0 && mods.every(m => m.min), full: mods.length > 0 && mods.every(m => m.min && m.p >= 1), pen, penOk };
+  // passou de 16h somando os módulos: o tempo de todos é reduzido na mesma proporção
+  const H = mods.reduce((a, m) => a + xpHours(m.id, iso), 0), k = H > XP_DAY_HOURS ? XP_DAY_HOURS / H : 1;
+  mods.forEach(m => Object.assign(m, xpModXp(m, iso, pen, k)));
+  return { xp: mods.reduce((a, m) => a + m.xp, 0), mods, ok: mods.length > 0 && mods.every(m => m.min), full: mods.length > 0 && mods.every(m => m.min && m.p >= 1), pen, penOk, hours: H, k };
 }
 function xpLevel(total) { let lvl = 1, left = total; while (left >= xpNeed(lvl)) { left -= xpNeed(lvl); lvl++; } return { lvl, cur: left, need: xpNeed(lvl) }; }
 function xpState() {
@@ -8687,7 +8721,7 @@ function penBox(P, idp) {
   s.appendChild(h);
   const mods = [...new Set(P.map(p => p.name))];
   // cada módulo com penalidade: pendente, ele não ganha XP hoje; cumprida, o XP dele dobra (Inteligência: 1,5×)
-  const bonus = "o XP de hoje " + (mods.length === 1 ? "desse módulo" : "desses módulos") + " dobra" + (P.some(p => p.mod === "inteligencia") ? " (Inteligência: 1,5×; 2,5× com 100% das matérias)" : "");
+  const bonus = "o tempo além do mínimo " + (mods.length === 1 ? "desse módulo" : "desses módulos") + " vale em dobro" + (P.some(p => p.mod === "inteligencia") ? " (Inteligência: 1,5×; 2,5× com 100% das matérias)" : "");
   s.appendChild(el("p", "note", ok ? "Cumprida. Com o mínimo de hoje, " + bonus + "." : (P.some(p => p.from && p.from !== addDaysISO(todayISO(), -1)) ? "Ficou abaixo do mínimo em " + listPt(mods) + " (Missões: no último dia de trabalho, " + fmtDate(P.find(p => p.from).from).slice(0, 5) + ")" : "Ontem ficou abaixo do mínimo em " + listPt(mods)) + ". Cumpra até " + (nightExt(todayISO()) ? "as " + minToHM(nightExt(todayISO())) : "a meia-noite") + ": sem ela, " + listPt(mods) + " não " + (mods.length === 1 ? "rende" : "rendem") + " XP hoje (os outros módulos não são afetados); com ela e o mínimo, " + bonus + "."));
   if (ok && idp === "pen-box") return s; // na rotina, cumprida vira só o aviso
   const ul = el("ul", "hex-rows");
@@ -8717,18 +8751,13 @@ const xpUI = { open: false };
 // por que o módulo não ganhou XP hoje (ou de onde veio o extra)
 function xpModWhy(m) {
   if (!m) return "";
+  const t = x => fmtHM(Math.round(x * 3600)), hasMin = m.mh > 0 && m.id !== "graca" && m.id !== "financas";
   if (m.mp && m.mp.length && !m.pd) return "Sem XP até cumprir a penalidade";
-  if (!m.min) return "Falta o mínimo";
-  const x = [];
-  if (m.mult > 1) {
-    if (m.id === "inteligencia" && m.mult >= 2.5) x.push("2,5×: 100% das matérias com a penalidade cumprida");
-    else if (m.id === "inteligencia" && m.full && m.mult >= 2) x.push("2×: 100% das matérias");
-    else if (m.id === "inteligencia" && m.pd) x.push("1,5×: penalidade cumprida");
-    else if (m.id === "inteligencia" && m.full) x.push("1,5×: 100% das matérias");
-    else if (m.id === "missoes" && m.none) x.push("1,5×: trabalho no dia de folga");
-    else if (m.pd) x.push("2×: penalidade cumprida");
-  }
-  return (m.none ? "Livre hoje" : m.p >= 1 ? "100%" : "Mínimo feito") + (x.length ? " · " + x.join(" · ") : "");
+  if (!m.min) return "Falta o mínimo" + (hasMin ? " (" + t(m.h) + " de " + t(m.mh) + ")" : "");
+  if (!(m.h > 0)) return m.none ? "Livre hoje" : "Mínimo feito, sem tempo registrado";
+  let why = "";
+  if (m.mult > 1) why = m.id === "inteligencia" && m.mult >= 2.5 ? "100% das matérias com a penalidade cumprida" : m.id === "inteligencia" && m.full ? "100% das matérias" : m.id === "missoes" && m.none ? "trabalho no dia de folga" : "penalidade cumprida";
+  return t(m.h) + (m.extra > 0 && m.inMin > 0 ? " (" + t(m.inMin) + " no mínimo + " + t(m.extra) + " além" + (m.mult > 1 ? " com " + String(m.mult).replace(".", ",") + "×: " + why : "") + ")" : m.mult > 1 && m.extra > 0 ? " com " + String(m.mult).replace(".", ",") + "×: " + why : "") + (m.k < 1 ? " · dia passou de 16h, tempo ajustado" : "");
 }
 function xpCard() {
   const X = xpState(); if (!X) return el("div");
@@ -8740,7 +8769,7 @@ function xpCard() {
   const info = el("div", "xp-info");
   info.appendChild(el("span", "xp-num", "Média dos níveis dos módulos"));
   const ganhou = T.mods.filter(m => m.xp > 0), sem = T.mods.filter(m => !(m.xp > 0));
-  info.appendChild(el("span", "xp-sub", "Hoje: +" + T.xp.toLocaleString("pt-BR") + " XP" + (ganhou.length ? " em " + listPt(ganhou.map(m => m.name)) : "") + "."));
+  info.appendChild(el("span", "xp-sub", "Hoje: +" + T.xp.toLocaleString("pt-BR") + " XP" + (ganhou.length ? " em " + listPt(ganhou.map(m => m.name)) : "") + ". O dia vale até " + XP_DAY_MAX.toLocaleString("pt-BR") + " XP sem os bônus (100 por hora, em até 16h)."));
   if (sem.length) info.appendChild(el("span", "xp-sub muted", "Ainda sem XP hoje: " + sem.map(m => m.name + " (" + xpModWhy(m).toLowerCase() + ")").join("; ") + "."));
   top.append(badge, info); card.appendChild(top);
   // um nível por módulo
@@ -8777,7 +8806,7 @@ function xpCard() {
   more.appendChild(rl);
   const wk = X.days.slice(-7).reverse().map(d => capFirst(DOW_SHORT[rtDow(d.iso)]) + " " + fmtDate(d.iso).slice(0, 5) + ": +" + d.xp);
   more.appendChild(el("p", "note muted", "Últimos dias (soma dos módulos): " + wk.join(" · ") + ". Total: " + X.total.toLocaleString("pt-BR") + " XP."));
-  more.appendChild(el("p", "note muted", "Regras: cada módulo ganha o próprio XP e tem o próprio nível; o seu nível é a média dos níveis dos módulos, arredondada. Num dia, o módulo com o mínimo ganha 100 XP; com 100%, 200 XP; no meio, proporcional. Módulo sem nada no dia conta como 100%. Abaixo do mínimo, só aquele módulo fica sem XP no dia. Mínimo / 100%: Inteligência, meta de horas do dia / horas e todas as matérias do dia (100% das matérias = 2×); Estamina, cardio ou foco / os dois; Força, metade dos exercícios / todos; Economia, nada pendente há mais de 7 dias / nada pendente; Graça, 1 ritual / todos; Missões, horas mínimas / horas e entregas do dia (dia sem trabalho conta como feito; trabalhar 1h ou mais nele = 1,5×). Missão de penalidade: o módulo que fica abaixo do mínimo ganha uma penalidade no dia seguinte (Inteligência: as horas do dia + 1 item em cada matéria; Estamina: +20 min de cardio; Força: " + PEN_FLEX + " flexões; Economia: zerar os pendentes; Graça: +1 ritual; Missões: +1h de trabalho, cobrada no próximo dia de trabalho). Pendente, aquele módulo não ganha XP no dia; cumprida, o XP dele dobra (Inteligência: 1,5×; 2,5× com 100% das matérias). A cada nível, o próximo pede mais XP. Os dias passados ficam guardados (ontem ainda aceita o que você esqueceu de anotar): mudar uma meta ou um plano vale daqui para frente."));
+  more.appendChild(el("p", "note muted", "Regras: o XP mede tempo e esforço. Do dia, 8h são inevitáveis (6h de sono, 1h de alimentação, 1h de necessidades básicas); as outras 16h podem ir para os módulos, e cada hora num módulo vale 100 XP: até " + XP_DAY_MAX.toLocaleString("pt-BR") + " XP por dia sem os bônus. Tempo de cada módulo: Inteligência, estudo; Estamina, cardio e foco; Força, 1h30 de academia proporcional aos exercícios feitos; Graça, rituais (marcado sem cronômetro conta o tempo previsto); Missões, trabalho; Economia, 1 min por lançamento classificado ou saldo salvo. Se a soma passar de 16h, o tempo de todos é reduzido na mesma proporção. Cada módulo tem o próprio nível; o seu nível é a média dos níveis, arredondada. Abaixo do mínimo, só aquele módulo fica sem XP no dia. Os bônus valem só sobre o tempo que passa do mínimo do módulo. Mínimo / 100%: Inteligência, meta de horas do dia / horas e todas as matérias do dia (100% das matérias = 2×); Estamina, cardio ou foco / os dois; Força, metade dos exercícios / todos; Economia, nada pendente há mais de 7 dias / nada pendente; Graça, 1 ritual / todos; Missões, horas mínimas / horas e entregas do dia (dia sem trabalho conta como feito; trabalhar 1h ou mais nele = 1,5×). Missão de penalidade: o módulo que fica abaixo do mínimo ganha uma penalidade no dia seguinte (Inteligência: as horas do dia + 1 item em cada matéria; Estamina: +20 min de cardio; Força: " + PEN_FLEX + " flexões; Economia: zerar os pendentes; Graça: +1 ritual; Missões: +1h de trabalho, cobrada no próximo dia de trabalho). Pendente, aquele módulo não ganha XP no dia; cumprida, o tempo além do mínimo vale em dobro (Inteligência: 1,5×; 2,5× com 100% das matérias). A cada nível, o próximo pede mais XP. Os dias passados ficam guardados (ontem ainda aceita o que você esqueceu de anotar): mudar uma meta ou um plano vale daqui para frente."));
   card.appendChild(more);
   return card;
 }

@@ -816,6 +816,10 @@ input[aria-invalid="true"] { border-color: var(--bad) !important; }
 .rt-lock-note { grid-area: conc; justify-self: end; align-self: start; font-size: 12px; color: var(--muted); }
 .rt-sub.rt-lock-in { font-size: 12px; }
 .rt-late { border-color: var(--warn); }
+.undo-box { border-color: var(--warn); }
+.back-list { display: grid; gap: 6px; margin: 8px 0 12px; max-height: 360px; overflow: auto; }
+.back-row { display: flex; gap: 10px; align-items: center; font-size: 13px; padding: 6px 8px; background: var(--surface-2); border: 1px solid var(--line); cursor: pointer; }
+.back-row input { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
 .rt-late label { display: block; margin: 4px 0 6px; font: 600 12px var(--font-display); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .rt-pg-g { grid-column: 1 / -1; font-size: 12px; color: var(--warn); margin-top: -4px; }
 .rt-pg-g.note-ok { color: var(--muted); }
@@ -5547,7 +5551,7 @@ const ESS_COLOR = { necessario: "var(--good)", substituivel: "var(--accent)", su
 const LABEL = Object.fromEntries([...ESS, ...FREQ, ...NAT, ...KIND_OUT, ...KIND_IN, ["rateio", "Rateio"]]);
 const RATE_MES = 0.01; // premissa de rendimento usada nas simulações (1% ao mês)
 let fin = null;
-const finUI = { open: null, month: null, cmonth: "", q: "", confirm: null, msg: "", sugOpen: false, sugEdit: null, sugSkip: {}, sugDraft: {} };
+const finUI = { open: null, month: null, cmonth: "", q: "", confirm: null, msg: "", sugOpen: false, sugEdit: null, sugSkip: {}, sugDraft: {}, undoMsg: "", backDay: null, backOff: {}, backOpen: false };
 
 function loadFin() {
   try { const v = JSON.parse(localStorage.getItem(FIN_KEY)); fin = v && Array.isArray(v.tx) ? v : null; } catch (e) { fin = null; }
@@ -6251,6 +6255,7 @@ function addHead(title, label, id, open, onOpen) {
 function renderPendentes(main) {
   const pend = fin.tx.filter(t => t.status !== "done").sort((a, b) => a.date < b.date ? 1 : -1);
   head2(main, "Pendentes", pend.length ? pend.length + " lançamento(s) esperando classificação. Toque em um para dizer o que foi comprado." : "Nada para classificar agora.");
+  { const ub = undoBox(); if (ub) main.appendChild(ub); }
 
   main.appendChild(ofSection());
   // importação
@@ -6305,14 +6310,78 @@ function sugPendList(pend) {
 // Aceitar: classifica tudo o que está na revisão (menos o que ficou de fora). Usado pelo botão e pela Cortana depois do seu ok.
 function sugAccept(except) {
   const skip = finUI.sugSkip, drafts = finUI.sugDraft, take = sugPendList().filter(t => !skip[t.id] && !(except || []).includes(t.id));
+  // guarda como estava, para o Desfazer: os lançamentos, as regras aprendidas que vão mudar e as edições da revisão
+  const cp = x => JSON.parse(JSON.stringify(x)), undo = { at: Date.now(), tx: {}, after: {}, rules: {}, drafts: {} };
+  take.forEach(t => { undo.tx[t.id] = cp(t); const k = ruleKey(t.desc); if (k && !(k in undo.rules)) undo.rules[k] = fin.rules[k] ? cp(fin.rules[k]) : null; if (drafts[t.id]) undo.drafts[t.id] = cp(drafts[t.id]); });
   // as editadas por último: a correção é o que fica aprendido para as próximas sugestões
   take.slice().sort((x, y) => (drafts[x.id] ? 1 : 0) - (drafts[y.id] ? 1 : 0)).forEach(t => {
     const dr = drafts[t.id];
     if (dr && dr.amount != null) { t.amount = dr.amount; t.fxManual = true; delete t.fxPending; }
     Object.assign(t, sugFields(t), { status: "done" }); learnRule(t); delete drafts[t.id];
   });
-  finUI.msg = ""; finUI.sugEdit = null; saveFin();
+  if (take.length) { finStampTx(); take.forEach(t => { undo.after[t.id] = JSON.stringify(t); }); fin.lastAccept = undo; }
+  finUI.msg = ""; finUI.undoMsg = ""; finUI.sugEdit = null; saveFin();
   return take.length;
+}
+/* Desfazer o último Aceitar: os lançamentos voltam para pendentes como estavam (com as sugestões e edições para revisar de novo)
+   e as regras aprendidas naquele momento voltam ao que eram. Lançamento mexido depois do Aceitar fica como está. */
+function sugUndo() {
+  const u = fin.lastAccept; if (!u) return { n: 0, kept: 0 };
+  let n = 0, kept = 0;
+  Object.keys(u.tx).forEach(id => {
+    const t = fin.tx.find(x => x.id === id); if (!t) return;
+    if (u.after && u.after[id] && JSON.stringify(t) !== u.after[id]) { kept++; return; }
+    const snap = u.tx[id]; Object.keys(t).forEach(k => { if (!(k in snap)) delete t[k]; }); Object.assign(t, snap); n++;
+  });
+  Object.keys(u.rules || {}).forEach(k => { if (u.rules[k]) fin.rules[k] = u.rules[k]; else delete fin.rules[k]; });
+  Object.keys(u.drafts || {}).forEach(id => { if (fin.tx.some(t => t.id === id && t.status !== "done")) finUI.sugDraft[id] = u.drafts[id]; });
+  delete fin.lastAccept; finUI.sugOpen = true; finUI.sugEdit = null; saveFin();
+  return { n, kept };
+}
+function undoBox() {
+  const u = fin.lastAccept;
+  if (!u) { if (!finUI.undoMsg) return null; const p = el("p", "note"); p.id = "undo-msg"; p.setAttribute("aria-live", "polite"); flashAuto(p, finUI.undoMsg); return p; }
+  const n = Object.keys(u.tx).length, d = new Date(u.at), when = (calISO(d) === calISO(new Date()) ? "hoje" : "em " + fmtDate(calISO(d)).slice(0, 5)) + " às " + minToHM(d.getHours() * 60 + d.getMinutes());
+  const s = el("section", "guide undo-box"); s.id = "undo-box";
+  s.appendChild(el("p", "note", "Você aceitou " + n + " sugestão(ões) " + when + "."));
+  const bb = el("div", "btns");
+  const b = el("button", "btn", "Desfazer"); b.type = "button"; b.id = "undo-accept";
+  b.addEventListener("click", () => { const r = sugUndo(); finUI.undoMsg = r.n + " lançamento(s) voltaram para pendentes, com as sugestões para revisar." + (r.kept ? " " + r.kept + " você já tinha mexido depois e ficaram como estão." : ""); renderFin(); });
+  const ok = el("button", "btn ghost", "Está certo"); ok.type = "button"; ok.id = "undo-dismiss";
+  ok.addEventListener("click", () => { delete fin.lastAccept; saveFin(); renderFin(); });
+  bb.append(b, ok); s.appendChild(bb);
+  return s;
+}
+/* Voltar para pendentes o que foi classificado num dia (para um Aceitar sem querer de antes do Desfazer existir).
+   Lista tudo o que ficou classificado naquele dia; desmarque o que estava certo. */
+function backDaySection() {
+  const det = el("details", "guide back-day"); det.id = "back-day"; if (finUI.backOpen) det.open = true;
+  det.addEventListener("toggle", () => { finUI.backOpen = det.open; });
+  det.appendChild(el("summary", null, "Voltar classificações de um dia para pendentes"));
+  const days = [...new Set(fin.tx.filter(t => t.status === "done" && t.doneAt).map(t => t.doneAt))].sort().reverse();
+  if (!days.length) { det.appendChild(el("p", "note muted", "Nenhum lançamento com dia de classificação guardado.")); return det; }
+  const day = finUI.backDay && days.includes(finUI.backDay) ? finUI.backDay : days[0];
+  det.appendChild(el("p", "note muted", "Mostra o que foi classificado no dia escolhido. Desmarque o que estava certo e toque em Voltar: os outros voltam para Pendentes, com as sugestões para revisar."));
+  const f = el("div", "datebar"), l = el("label", null, "Classificados em"), sl = el("select", "sel"); l.htmlFor = "back-day-sel"; sl.id = "back-day-sel"; sl.style.width = "auto";
+  days.slice(0, 30).forEach(d => { const o = el("option", null, fmtDate(d) + " (" + fin.tx.filter(t => t.status === "done" && t.doneAt === d).length + ")"); o.value = d; if (d === day) o.selected = true; sl.appendChild(o); });
+  sl.addEventListener("change", () => { finUI.backDay = sl.value; finUI.backOff = {}; renderFin(); });
+  f.append(l, sl); det.appendChild(f);
+  const list = fin.tx.filter(t => t.status === "done" && t.doneAt === day).sort((a, b) => a.date < b.date ? 1 : -1), off = finUI.backOff;
+  const box = el("div", "back-list");
+  list.forEach(t => {
+    const row = el("label", "back-row"), cb = el("input"); cb.type = "checkbox"; cb.id = "back-" + t.id; cb.checked = !off[t.id];
+    cb.addEventListener("change", () => { if (cb.checked) delete off[t.id]; else off[t.id] = true; const bt = document.getElementById("back-go"); if (bt) { const k = list.filter(x => !off[x.id]).length; bt.textContent = "Voltar " + k + " para pendentes"; bt.disabled = !k; } });
+    row.append(cb, el("span", null, t.desc + " · " + fmtDate(t.date).slice(0, 5) + " · " + (t.dir === "in" ? "+" : "−") + brl(t.amount) + " · " + (isSplit(t) ? "Rateado" : t.cat || LABEL[t.kind] || "")));
+    box.appendChild(row);
+  });
+  det.appendChild(box);
+  const k = list.filter(x => !off[x.id]).length, go = el("button", "btn", "Voltar " + k + " para pendentes"); go.type = "button"; go.id = "back-go"; go.disabled = !k;
+  go.addEventListener("click", () => {
+    const sel = list.filter(x => !off[x.id]); sel.forEach(t => { t.status = "pending"; });
+    finUI.backOff = {}; finUI.backOpen = false; finUI.undoMsg = sel.length + " lançamento(s) voltaram para pendentes. Estão na aba Pendentes, com as sugestões para revisar."; saveFin(); renderFin();
+  });
+  det.appendChild(go);
+  return det;
 }
 function sugFields(t) { const dr = finUI.sugDraft[t.id]; return dr ? dr.fields : Object.assign(pickAll(suggestFor(t)), { split: undefined }); }
 function sugSection(sug) {
@@ -6673,6 +6742,8 @@ function catDatalist() {
 function renderClassificados(main) {
   const done = fin.tx.filter(t => t.status === "done");
   head2(main, "Classificados", done.length + " lançamento(s). Toque em um para corrigir a classificação.");
+  { const ub = undoBox(); if (ub) main.appendChild(ub); }
+  main.appendChild(backDaySection());
   const f = el("div", "datebar");
   const ml = el("label", null, "Mês"); ml.htmlFor = "cl-month";
   const ms = el("select", "sel"); ms.id = "cl-month"; ms.style.width = "auto";

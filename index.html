@@ -4262,8 +4262,9 @@ function msStop(silent) {
 }
 function msResumeWork() { if (mis && mis.work && !mis.timer) mis.timer = { tid: MS_GERAL, startedAt: Date.now() }; }
 /* Um cronômetro por vez: iniciar um para os dos outros módulos (estudo, Estamina, Graça, compromisso da Rotina e Missões).
-   Missões pausa o expediente inteiro (trabalho geral e missão); para voltar, inicie o trabalho de novo.
-   Dentro de Missões continua como antes: iniciar uma missão pausa o trabalho geral, e pausar a missão faz ele voltar a contar. */
+   Missões pausa o expediente inteiro; para voltar, inicie o trabalho de novo.
+   Dentro de Missões continua como antes: o relógio do Trabalho é o total do dia (todas as missões + o tempo fora delas) e não
+   para quando uma missão começa. Por dentro, o tempo da missão rodando fica com ela e o resto em _geral (a parte fora das missões). */
 function timersStopExcept(mod) {
   if (mod !== "inteligencia" && intel && intel.timer) stopTimer();
   if (mod !== "estamina" && stamina && stamina.timer) stStop();
@@ -4321,7 +4322,7 @@ function msTimeFields(x, idp, iso, st) {
   w.appendChild(el("p", "note muted", "Registrado no cronômetro: " + fmtHM(msTaskSec(x.id)) + ". Se esqueceu de apertar, coloque o tempo aproximado (em minutos, ou como 1h20)."));
   const g0 = msData(), ger = ((g0.days[iso] || {})[MS_GERAL] || 0) + (g0.timer && g0.timer.tid === MS_GERAL ? msRun(iso, MS_GERAL) : 0);
   st.fromGeral = true;
-  w.appendChild(el("p", "note muted", "O tempo a mais sai do trabalho geral de " + (iso === todayISO() ? "hoje" : fmtDate(iso).slice(0, 5)) + " (" + fmtHM(ger) + "), que já estava contando: o total do dia não aumenta." + (ger ? "" : " Como não há trabalho geral nesse dia, o tempo entra no total.")));
+  w.appendChild(el("p", "note muted", "O tempo da missão passa a fazer parte do trabalho que já estava contando " + (iso === todayISO() ? "hoje" : "em " + fmtDate(iso).slice(0, 5)) + ": o total do dia não aumenta." + (ger ? "" : " Como não há trabalho fora das missões nesse dia, o tempo entra no total.")));
   return w;
 }
 // aplica o que foi digitado; devolve mensagem de erro ou ""
@@ -4373,24 +4374,28 @@ function msSetGeralTime(iso, sec) {
   if (running && g.work) msResumeWork();
   saveMs();
 }
+/* Ajustar o trabalho do dia: o tempo digitado é o TOTAL do dia (todas as missões + o tempo de trabalho fora delas), o mesmo
+   que o relógio do Trabalho mostra. As missões mantêm o tempo delas; o que muda é a parte fora das missões. */
 function msWorkEditForm(iso) {
-  const g = msData(), ger = (g.days[iso] || {})[MS_GERAL] || 0, msn = msDaySec(iso) - ger - (g.timer && g.timer.tid === MS_GERAL ? msRun(iso) : 0);
-  const running = !!(g.timer && g.timer.tid === MS_GERAL && msRun(iso) > 0);
+  const g = msData(), tot = msDaySec(iso), msn = Object.keys(g.days[iso] || {}).filter(k => k !== MS_GERAL).reduce((a, k) => a + (g.days[iso][k] || 0), 0) + (g.timer && g.timer.tid !== MS_GERAL ? msRun(iso) : 0);
+  const running = !!(g.timer && msRun(iso) > 0);
   const box = el("div", "add-box"); box.id = "ms-workedit";
-  box.appendChild(el("p", "plan-t", "Ajustar o trabalho geral de " + (iso === todayISO() ? "hoje" : fmtDate(iso).slice(0, 5))));
-  const f = el("div", "field"), l = el("label", null, "Tempo de trabalho geral"), i = el("input");
-  l.htmlFor = "ms-workedit-in"; i.id = "ms-workedit-in"; i.autocomplete = "off"; i.placeholder = "Ex.: 3h20 ou 200";
-  i.value = msUI.workEdit && msUI.workEdit.v != null ? msUI.workEdit.v : fmtDurIn(ger + (running ? msRun(iso) : 0));
+  box.appendChild(el("p", "plan-t", "Ajustar o trabalho de " + (iso === todayISO() ? "hoje" : fmtDate(iso).slice(0, 5))));
+  const f = el("div", "field"), l = el("label", null, "Tempo total de trabalho no dia"), i = el("input");
+  l.htmlFor = "ms-workedit-in"; i.id = "ms-workedit-in"; i.autocomplete = "off"; i.placeholder = "Ex.: 6h20 ou 380";
+  i.value = msUI.workEdit && msUI.workEdit.v != null ? msUI.workEdit.v : fmtDurIn(tot);
   i.addEventListener("input", () => { msUI.workEdit = { iso, v: i.value }; });
   f.append(l, i); box.appendChild(f);
-  box.appendChild(el("p", "note muted", "Registrado no trabalho geral: " + fmtHM(ger + (running ? msRun(iso) : 0)) + (msn > 0 ? ". As missões somam mais " + fmtHM(msn) + " e não mudam aqui (cada uma tem o próprio Ajustar tempo)" : "") + ". Coloque o tempo que você trabalhou de verdade, em minutos ou como 3h20." + (running ? " O cronômetro continua contando a partir de agora." : "")));
+  box.appendChild(el("p", "note muted", "Registrado no dia: " + fmtHM(tot) + (msn > 0 ? ", sendo " + fmtHM(msn) + " nas missões" : "") + ". Coloque o total que você trabalhou de verdade (missões incluídas), em minutos ou como 6h20. O tempo de cada missão continua o mesmo; ele tem o próprio Ajustar tempo." + (running ? " O cronômetro continua contando a partir de agora." : "")));
   const msg = el("p", "note"), b = el("div", "btns");
   const ok = el("button", "btn", "Salvar"); ok.type = "button"; ok.id = "ms-workedit-ok";
   const save = () => {
     const min = parseDurMin((i.value || "").trim());
-    if (min == null || min < 0 || min > 24 * 60) { flash(msg, "Não entendi o tempo. Use minutos (ex.: 200) ou horas e minutos (ex.: 3h20).", "err"); return; }
-    msSetGeralTime(iso, Math.round(min * 60));
-    msUI.workEdit = null; msUI.msg = "Trabalho geral de " + (iso === todayISO() ? "hoje" : fmtDate(iso).slice(0, 5)) + " ajustado. Total do dia: " + fmtHM(msDaySec(iso)) + "."; renderMissoes();
+    if (min == null || min < 0 || min > 24 * 60) { flash(msg, "Não entendi o tempo. Use minutos (ex.: 380) ou horas e minutos (ex.: 6h20).", "err"); return; }
+    const sec = Math.round(min * 60), g2 = msData(), mNow = Object.keys(g2.days[iso] || {}).filter(k => k !== MS_GERAL).reduce((a, k) => a + (g2.days[iso][k] || 0), 0) + (g2.timer && g2.timer.tid !== MS_GERAL ? msRun(iso) : 0);
+    if (sec < mNow) { flash(msg, "As missões desse dia já somam " + fmtHM(mNow) + ". Para um total menor, ajuste antes o tempo das missões.", "err"); return; }
+    msSetGeralTime(iso, sec - mNow);
+    msUI.workEdit = null; msUI.msg = "Trabalho de " + (iso === todayISO() ? "hoje" : fmtDate(iso).slice(0, 5)) + " ajustado. Total do dia: " + fmtHM(msDaySec(iso)) + "."; renderMissoes();
   };
   ok.addEventListener("click", save); i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); save(); } });
   const cc = el("button", "btn ghost", "Cancelar"); cc.type = "button"; cc.id = "ms-workedit-cancel"; cc.addEventListener("click", () => { msUI.workEdit = null; renderMissoes(); });

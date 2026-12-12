@@ -817,6 +817,16 @@ input[aria-invalid="true"] { border-color: var(--bad) !important; }
 .rt-sub.rt-lock-in { font-size: 12px; }
 .rt-late { border-color: var(--warn); }
 .undo-box { border-color: var(--warn); }
+.xp-mods { list-style: none; margin: 14px 0 4px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.xp-mod { background: var(--surface-2); border: 1px solid var(--line); padding: 10px 12px; display: grid; gap: 6px; }
+.xp-mod.ok { border-color: rgba(60, 240, 165, .35); }
+.xp-mod-h { display: flex; align-items: center; gap: 8px; }
+.xp-mod-h .rt-ico, .xp-mod-h svg { width: 18px; height: 18px; flex: none; }
+.xp-mod-n { font: 700 13px var(--font-display); letter-spacing: .06em; text-transform: uppercase; }
+.xp-mod-l { font: 700 13px var(--font-display); color: var(--accent); }
+.xp-mod-t { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.xp-mod.ok .xp-mod-t { color: var(--good); }
+.xp-mod-s { font-size: 12px; color: var(--muted); }
 .back-list { display: grid; gap: 6px; margin: 8px 0 12px; max-height: 360px; overflow: auto; }
 .back-row { display: flex; gap: 10px; align-items: center; font-size: 13px; padding: 6px 8px; background: var(--surface-2); border: 1px solid var(--line); cursor: pointer; }
 .back-row input { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
@@ -2645,6 +2655,12 @@ function mergeGoalLog(a, b) {
   const by = {}; (a || []).concat(b || []).forEach(e => { if (e && e.d && (!by[e.d] || (e.t || 0) > (by[e.d].t || 0))) by[e.d] = e; });
   return Object.keys(by).sort().map(d => by[d]);
 }
+/* Corrigir uma meta antiga: a meta "old" passa a valer em todos os dias até "until"; do dia seguinte em diante fica o que já
+   valia. Para quando a meta mudou sem guardar a anterior (antes da versão 195, pelo campo de Matérias). */
+function goalFixPast(owner, cur, until, old) {
+  const log = Array.isArray(owner.goalLog) ? owner.goalLog.slice() : [], next = addDaysISO(until, 1), after = goalAt(log, next, cur), now = Date.now();
+  owner.goalLog = [{ d: "0000-00-00", v: Object.assign({}, cur, old), t: now }, { d: next, v: after, t: now + 1 }].concat(log.filter(e => e.d > next));
+}
 function intelGoalsAt(iso) { return goalAt(intel && intel.goalLog, iso, (intel && intel.goals) || { week: 2, weekend: 4 }); }
 function goalSec(iso) { const g = intelGoalsAt(iso); return Math.round((isWeekend(iso) ? g.weekend : g.week) * 3600); }
 function setIntelGoals(patch) { if (!intel) return; intel.goals = goalLogPush(intel, { week: intel.goals.week, weekend: intel.goals.weekend }, patch); saveIntel(); }
@@ -3114,7 +3130,8 @@ function renderMaterias(main) {
   [["week", "Dias úteis (horas)"], ["weekend", "Sáb. e dom. (horas)"]].forEach(([k, t]) => {
     const f = el("div", "field"); const l = el("label", null, t); l.htmlFor = "goal-" + k;
     const i = el("input"); i.id = "goal-" + k; i.inputMode = "decimal"; i.value = fmtNum(intel.goals[k]);
-    i.addEventListener("change", () => { const v = parseNum(i.value); if (v && v > 0 && v <= 16) { intel.goals[k] = v; saveIntel(); } i.value = fmtNum(intel.goals[k]); });
+    // vale a partir de hoje: os dias anteriores continuam com a meta da época (histórico em intel.goalLog)
+    i.addEventListener("change", () => { const v = parseNum(i.value); if (v && v > 0 && v <= 16 && v !== intel.goals[k]) setIntelGoals({ [k]: v }); i.value = fmtNum(intel.goals[k]); });
     f.append(l, i); grow.appendChild(f);
   });
   gs.appendChild(grow);
@@ -7586,6 +7603,38 @@ function renderHome() {
   main.appendChild(grid);
 }
 
+// histórico da meta de estudo + corrigir uma meta antiga
+const metaUI = { histOpen: false, msg: "" };
+function intelGoalHist() {
+  const det = el("details", "meta-hist"); det.id = "meta-int-hist"; if (metaUI.histOpen) det.open = true;
+  det.addEventListener("toggle", () => { metaUI.histOpen = det.open; });
+  det.appendChild(el("summary", null, "Histórico e meta antiga"));
+  const log = Array.isArray(intel.goalLog) && intel.goalLog.length ? intel.goalLog : [{ d: "0000-00-00", v: { week: intel.goals.week, weekend: intel.goals.weekend } }];
+  const ul = el("ul", "hex-rows");
+  log.forEach((e, i) => {
+    const nx = log[i + 1], from = e.d === "0000-00-00" ? "Desde o começo" : "De " + fmtDate(e.d).slice(0, 5), to = nx ? " até " + fmtDate(addDaysISO(nx.d, -1)).slice(0, 5) : " em diante";
+    const li = el("li", "hex-row"); li.append(el("span", "hex-row-n", from + to), el("span", "hex-row-l you", fmtNum(e.v.week) + "h por dia útil · " + fmtNum(e.v.weekend) + "h no fim de semana")); ul.appendChild(li);
+  });
+  det.appendChild(ul);
+  det.appendChild(el("p", "note muted", "Se você mudou a meta antes desta versão, o app não guardou a meta anterior e recalculou os dias passados com a nova. Informe a meta que valia e até quando: XP, penalidades e relatórios desses dias voltam a usar ela."));
+  const g = el("div", "inputs three");
+  const fld = (id, label, val, type) => { const f = el("div", "field"), l = el("label", null, label), i = el("input"); l.htmlFor = id; i.id = id; if (type) i.type = type; else i.inputMode = "decimal"; i.value = val; f.append(l, i); g.appendChild(f); return i; };
+  const y = addDaysISO(todayISO(), -1), ia = fld("meta-old-ate", "Valia até", y, "date"); ia.max = y;
+  const iw = fld("meta-old-wk", "Dia útil (h)", ""), ie = fld("meta-old-we", "Fim de semana (h)", "");
+  iw.placeholder = "Ex.: 2"; ie.placeholder = "Ex.: 4";
+  det.appendChild(g);
+  const msg = el("p", "note"); msg.setAttribute("aria-live", "polite"); if (metaUI.msg) flashAuto(msg, metaUI.msg);
+  const b = el("button", "btn", "Salvar meta antiga"); b.type = "button"; b.id = "meta-old-save";
+  b.addEventListener("click", () => {
+    const wk = parseNum(iw.value), we = parseNum(ie.value), ate = ia.value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ate) || ate >= todayISO()) { flash(msg, "Escolha um dia antes de hoje em \"Valia até\".", "err"); return; }
+    if (!(wk >= 0 && wk <= 14) || !(we >= 0 && we <= 14) || iw.value.trim() === "" || ie.value.trim() === "") { flash(msg, "Coloque as horas de dia útil e de fim de semana (de 0 a 14).", "err"); return; }
+    goalFixPast(intel, { week: intel.goals.week, weekend: intel.goals.weekend }, ate, { week: wk, weekend: we }); saveIntel();
+    metaUI.msg = "Salvo: até " + fmtDate(ate).slice(0, 5) + " vale " + fmtNum(wk) + "h por dia útil e " + fmtNum(we) + "h no fim de semana."; renderHome();
+  });
+  const bb = el("div", "btns"); bb.appendChild(b); det.append(bb, msg);
+  return det;
+}
 /* Metas: todos os mínimos do dia num lugar só. Mudar vale a partir de hoje (os dias anteriores seguem com a meta da época). */
 function renderMetas(main) {
   head2(main, "Metas", "Os mínimos de cada dia. Mudar uma meta vale a partir de hoje: os dias anteriores continuam com a meta que valia na época, no XP, nas penalidades e nos relatórios.");
@@ -7607,7 +7656,7 @@ function renderMetas(main) {
   if (modOn("inteligencia")) {
     const s = sec("inteligencia", "Estudo", "Horas de estudo por dia. Em dia sem meta, a Rotina não marca estudo.");
     if (!intel) { s.appendChild(el("p", "note", "A Inteligência ainda não foi configurada.")); link(s, "meta-int-go", "Configurar a Inteligência", () => enterIntel("estudo")); }
-    else { const g = el("div", "inputs two"); g.append(num(s, "meta-int-wk", "Dia útil", intel.goals.week, "h", 0, 14, 0.25, v => setIntelGoals({ week: v })), num(s, "meta-int-we", "Fim de semana", intel.goals.weekend, "h", 0, 14, 0.25, v => setIntelGoals({ weekend: v }))); s.appendChild(g); }
+    else { const g = el("div", "inputs two"); g.append(num(s, "meta-int-wk", "Dia útil", intel.goals.week, "h", 0, 14, 0.25, v => setIntelGoals({ week: v })), num(s, "meta-int-we", "Fim de semana", intel.goals.weekend, "h", 0, 14, 0.25, v => setIntelGoals({ weekend: v }))); s.appendChild(g); s.appendChild(intelGoalHist()); }
     main.appendChild(s);
   }
   if (modOn("missoes")) {
@@ -8621,38 +8670,53 @@ function penList(iso, st, prevMods) {
   return out;
 }
 function penToday() { return penList(todayISO(), xpStarts()); }
+/* XP por módulo: cada módulo ganha o próprio XP no dia e tem o próprio nível; o nível geral é a média dos níveis, arredondada.
+   Módulo abaixo do mínimo (ou com a penalidade dele pendente) não ganha XP naquele dia, sem afetar os outros.
+   - XP do módulo no dia: mínimo = 100; 100% = 200; no meio, proporcional. Dia sem nada a fazer no módulo conta como 100%.
+   - Penalidade cumprida: o XP do módulo dobra. Inteligência (desde 02/12): 100% das matérias 2×; penalidade cumprida 1,5×;
+     as duas 2,5×. Missões (desde 12/12): trabalhar 1h ou mais num dia sem trabalho, 1,5×.
+   - Dias a partir de XP_FREEZE ficam guardados (actlog.xp) quando passam de ontem: mudar metas ou planos depois não mexe no
+     passado. Ontem continua aberto para anotar algo esquecido. */
+const XP_FREEZE = "2026-12-12";
+function xpModXp(m, iso, pen) {
+  const mp = pen.filter(x => x.mod === m.id), pd = mp.length > 0 && mp.every(x => x.done);
+  if (!m.min || (mp.length && !pd)) return { xp: 0, mult: 1, mp, pd };
+  let mult = 1;
+  if (m.id === "inteligencia" && iso >= INTEL_V3) { if (!m.none) mult = m.full ? (pd ? 2.5 : 2) : pd ? 1.5 : 1; else if (pd) mult = 1.5; }
+  else { if (m.id === "inteligencia" && iso >= INTEL_V2 && m.full) mult = 1.5; if (pd) mult *= 2; }
+  if (m.id === "missoes" && iso >= MS_V2 && m.none && modOn("missoes") && mis && msDaySec(iso) >= 3600) mult *= 1.5;
+  return { xp: Math.round((100 + 100 * Math.max(0, Math.min(1, m.p || 0))) * mult), mult, mp, pd };
+}
 function xpDay(iso, st, prev) {
   const mods = Object.keys(XP_NAMES).filter(id => st[id] && iso >= st[id] && !modUserOff(id, iso)).map(id => Object.assign({ id, name: XP_NAMES[id] }, xpMod(id, iso))).filter(m => m.txt != null);
   const pen = penList(iso, st, prev ? prev.mods : null), penOk = pen.every(p => p.done);
-  if (!mods.length) return { xp: 0, mods, ok: false, pen, penOk };
-  const ok = mods.every(m => m.min), avg = mods.reduce((a, m) => a + (m.min ? m.p : 0), 0) / mods.length;
-  let xp = ok ? Math.round(100 + 100 * avg) : 0;
-  // Inteligência, a partir de 02/12: horas + 100% das matérias = 2×; horas + penalidade dela cumprida = 1,5×; as duas no mesmo dia = 2,5×
-  // (em 30/11 e 01/12, 100% = 1,5×). Só vale com o mínimo em todos os módulos: sem isso o dia não rende XP.
-  const im = mods.find(m => m.id === "inteligencia"), v3 = iso >= INTEL_V3, ipen = pen.filter(x => x.mod === "inteligencia");
-  let imMult = 1;
-  if (ok && im && !im.none) {
-    if (v3) { const pd = ipen.length && ipen.every(x => x.done); imMult = im.full ? (pd ? 2.5 : 2) : pd ? 1.5 : 1; }
-    else if (iso >= INTEL_V2 && im.full) imMult = 1.5;
-  }
-  xp = Math.round(xp * imMult);
-  // Missões, a partir de 12/12: trabalhar 1h ou mais num dia sem trabalho (fim de semana, folga) deixa o XP do dia 1,5×
-  const msm = mods.find(m => m.id === "missoes"), wkMult = ok && iso >= MS_V2 && msm && msm.none && modOn("missoes") && mis && msDaySec(iso) >= 3600 ? 1.5 : 1;
-  xp = Math.round(xp * wkMult);
-  // penalidade não cumprida zera o XP do dia; cumprida, dobra (a da Inteligência, a partir de 02/12, já conta no 1,5× acima)
-  const dbl = v3 ? pen.filter(x => x.mod !== "inteligencia") : pen;
-  if (pen.length) xp = ok && penOk ? (dbl.length ? xp * 2 : xp) : 0;
-  return { xp, mods, ok, full: ok && mods.every(m => m.p >= 1), pen, penOk, imMult, imFull: imMult > 1 && !!(im && im.full), dbl: dbl.length, wkMult };
+  mods.forEach(m => Object.assign(m, xpModXp(m, iso, pen)));
+  return { xp: mods.reduce((a, m) => a + m.xp, 0), mods, ok: mods.length > 0 && mods.every(m => m.min), full: mods.length > 0 && mods.every(m => m.min && m.p >= 1), pen, penOk };
 }
-function imTxt(T) { return imTxt1(T) + (T.wkMult > 1 ? " · 1,5× pelo trabalho no dia de folga" : ""); }
-function imTxt1(T) { const m = T.imMult; return !(m > 1) ? "" : " · " + String(m).replace(".", ",") + "× " + (m === 2.5 ? "pela Inteligência em 100% com a penalidade cumprida" : T.imFull ? "pela Inteligência em 100%" : "pela penalidade da Inteligência cumprida"); }
+function xpLevel(total) { let lvl = 1, left = total; while (left >= xpNeed(lvl)) { left -= xpNeed(lvl); lvl++; } return { lvl, cur: left, need: xpNeed(lvl) }; }
 function xpState() {
   const st = xpStarts(), ids = Object.keys(st); if (!ids.length) return null;
   const today = todayISO(); let d = ids.map(k => st[k]).filter(x => x !== st.financas || ids.length === 1).reduce((a, x) => !a || x < a ? x : a, null) || today;
-  const days = []; let total = 0, n = 0, prev = null;
-  for (; d <= today && n < 1500; d = addDaysISO(d, 1), n++) { const r = xpDay(d, st, prev); total += r.xp; days.push(Object.assign({ iso: d }, r)); prev = r; }
-  let lvl = 1, left = total; while (left >= xpNeed(lvl)) { left -= xpNeed(lvl); lvl++; }
-  return { total, lvl, cur: left, need: xpNeed(lvl), days, today: days[days.length - 1] };
+  if (!actlog) loadActLog();
+  const led = actlog.xp = actlog.xp || {}; let ch = false;
+  // ontem continua aberto (dá para anotar algo esquecido); de anteontem para trás, o dia fica guardado
+  const days = [], tot = {}, yday = addDaysISO(today, -1); let n = 0, prev = null;
+  for (; d <= today && n < 1500; d = addDaysISO(d, 1), n++) {
+    const r = xpDay(d, st, prev);
+    if (d >= XP_FREEZE && d < yday) {
+      const f = led[d];
+      if (f && f.m) r.mods.forEach(m => { const v = f.m[m.id]; if (Array.isArray(v)) { m.xp = v[0]; m.frozen = true; } });
+      else { led[d] = { at: Date.now(), m: {} }; r.mods.forEach(m => { led[d].m[m.id] = [m.xp, m.min ? 1 : 0]; }); ch = true; }
+      r.xp = r.mods.reduce((a, m) => a + m.xp, 0);
+    }
+    r.mods.forEach(m => { tot[m.id] = (tot[m.id] || 0) + m.xp; });
+    days.push(Object.assign({ iso: d }, r)); prev = r;
+  }
+  if (ch) saveActLog();
+  const T = days[days.length - 1];
+  const mods = ids.filter(id => modOn(id) && !modUserOff(id, today)).map(id => Object.assign({ id, name: XP_NAMES[id], total: tot[id] || 0, today: T.mods.find(m => m.id === id) || null }, xpLevel(tot[id] || 0)));
+  const total = mods.reduce((a, m) => a + m.total, 0), lvl = mods.length ? Math.round(mods.reduce((a, m) => a + m.lvl, 0) / mods.length) : 1;
+  return { total, lvl, mods, days, today: T };
 }
 function penBox(P, idp) {
   const ok = P.every(p => p.done);
@@ -8660,9 +8724,9 @@ function penBox(P, idp) {
   const h = el("div", "pen-head"); h.append(el("h3", null, "Missão de penalidade"), el("span", "st " + (ok ? "ok" : "bad"), ok ? "Cumprida" : "Pendente"));
   s.appendChild(h);
   const mods = [...new Set(P.map(p => p.name))];
-  // a partir de 02/12 a penalidade da Inteligência vale 1,5× (as dos outros módulos continuam dobrando)
-  const onlyI = todayISO() >= INTEL_V3 && P.every(p => p.mod === "inteligencia"), bonus = onlyI ? "vale 1,5×" : "vem em dobro";
-  s.appendChild(el("p", "note", ok ? "Cumprida. Batendo o mínimo em todos os módulos, o XP de hoje " + bonus + "." : (P.some(p => p.from && p.from !== addDaysISO(todayISO(), -1)) ? "Ficou abaixo do mínimo em " + listPt(mods) + " (Missões: no último dia de trabalho, " + fmtDate(P.find(p => p.from).from).slice(0, 5) + ")" : "Ontem ficou abaixo do mínimo em " + listPt(mods)) + ". Cumpra até " + (nightExt(todayISO()) ? "as " + minToHM(nightExt(todayISO())) : "a meia-noite") + ": sem a penalidade, hoje não rende XP; com ela e o mínimo em todos os módulos, o XP de hoje " + (onlyI ? "vale 1,5×." : "dobra.")));
+  // cada módulo com penalidade: pendente, ele não ganha XP hoje; cumprida, o XP dele dobra (Inteligência: 1,5×)
+  const bonus = "o XP de hoje " + (mods.length === 1 ? "desse módulo" : "desses módulos") + " dobra" + (P.some(p => p.mod === "inteligencia") ? " (Inteligência: 1,5×; 2,5× com 100% das matérias)" : "");
+  s.appendChild(el("p", "note", ok ? "Cumprida. Com o mínimo de hoje, " + bonus + "." : (P.some(p => p.from && p.from !== addDaysISO(todayISO(), -1)) ? "Ficou abaixo do mínimo em " + listPt(mods) + " (Missões: no último dia de trabalho, " + fmtDate(P.find(p => p.from).from).slice(0, 5) + ")" : "Ontem ficou abaixo do mínimo em " + listPt(mods)) + ". Cumpra até " + (nightExt(todayISO()) ? "as " + minToHM(nightExt(todayISO())) : "a meia-noite") + ": sem ela, " + listPt(mods) + " não " + (mods.length === 1 ? "rende" : "rendem") + " XP hoje (os outros módulos não são afetados); com ela e o mínimo, " + bonus + "."));
   if (ok && idp === "pen-box") return s; // na rotina, cumprida vira só o aviso
   const ul = el("ul", "hex-rows");
   P.forEach(p => {
@@ -8688,41 +8752,70 @@ function penTasks(id) {
     } }));
 }
 const xpUI = { open: false };
+// por que o módulo não ganhou XP hoje (ou de onde veio o extra)
+function xpModWhy(m) {
+  if (!m) return "";
+  if (m.mp && m.mp.length && !m.pd) return "Sem XP até cumprir a penalidade";
+  if (!m.min) return "Falta o mínimo";
+  const x = [];
+  if (m.mult > 1) {
+    if (m.id === "inteligencia" && m.mult >= 2.5) x.push("2,5×: 100% das matérias com a penalidade cumprida");
+    else if (m.id === "inteligencia" && m.full && m.mult >= 2) x.push("2×: 100% das matérias");
+    else if (m.id === "inteligencia" && m.pd) x.push("1,5×: penalidade cumprida");
+    else if (m.id === "inteligencia" && m.full) x.push("1,5×: 100% das matérias");
+    else if (m.id === "missoes" && m.none) x.push("1,5×: trabalho no dia de folga");
+    else if (m.pd) x.push("2×: penalidade cumprida");
+  }
+  return (m.none ? "Livre hoje" : m.p >= 1 ? "100%" : "Mínimo feito") + (x.length ? " · " + x.join(" · ") : "");
+}
 function xpCard() {
   const X = xpState(); if (!X) return el("div");
   const card = el("section", "guide xp-card"); card.id = "xp";
-  let seen = 0; try { seen = Number(localStorage.getItem("stek-xp-nivel")) || 0; } catch (e) {}
+  let seen = {}; try { const v = JSON.parse(localStorage.getItem("stek-xp-niveis") || "{}"); if (v && typeof v === "object") seen = v; } catch (e) {}
+  const T = X.today, P = T.pen || [];
   const top = el("div", "xp-top");
   const badge = el("div", "xp-lvl"); badge.append(el("span", "xp-lvl-l", "Nível"), el("span", "xp-lvl-n", String(X.lvl)));
   const info = el("div", "xp-info");
-  info.appendChild(el("span", "xp-num", X.cur.toLocaleString("pt-BR") + " / " + X.need.toLocaleString("pt-BR") + " XP"));
-  const bar = el("div", "goalbar"); const f = el("span"); f.style.width = Math.min(100, X.cur / X.need * 100) + "%"; bar.appendChild(f); info.appendChild(bar);
-  const T = X.today, falta = T.mods.filter(m => !m.min).map(m => m.name), P = T.pen || [];
-  let sub;
-  if (P.length && !T.penOk) sub = "Hoje: sem XP até cumprir a missão de penalidade" + (falta.length ? " e o mínimo em " + listPt(falta) : "") + ".";
-  else if (P.length) sub = T.ok ? "Hoje: +" + T.xp + " XP" + (T.dbl ? " · dobro pela penalidade cumprida" : "") + imTxt(T) : "Penalidade cumprida: falta o mínimo em " + listPt(falta) + " para ganhar o XP " + (T.dbl ? "em dobro." : "do dia.");
-  else sub = T.ok ? "Hoje: +" + T.xp + " XP" + (T.full ? " · 100% em tudo" : " · mínimo em todos os módulos; 100% vale o dobro") + imTxt(T) : "Hoje: falta o mínimo em " + listPt(falta) + " para ganhar XP.";
-  info.appendChild(el("span", "xp-sub", sub));
-  info.appendChild(el("span", "xp-sub muted", "Faltam " + (X.need - X.cur).toLocaleString("pt-BR") + " XP para o nível " + (X.lvl + 1) + "."));
+  info.appendChild(el("span", "xp-num", "Média dos níveis dos módulos"));
+  const ganhou = T.mods.filter(m => m.xp > 0), sem = T.mods.filter(m => !(m.xp > 0));
+  info.appendChild(el("span", "xp-sub", "Hoje: +" + T.xp.toLocaleString("pt-BR") + " XP" + (ganhou.length ? " em " + listPt(ganhou.map(m => m.name)) : "") + "."));
+  if (sem.length) info.appendChild(el("span", "xp-sub muted", "Ainda sem XP hoje: " + sem.map(m => m.name + " (" + xpModWhy(m).toLowerCase() + ")").join("; ") + "."));
   top.append(badge, info); card.appendChild(top);
+  // um nível por módulo
+  const ul = el("ul", "xp-mods");
+  const ups = [];
+  X.mods.forEach(M => {
+    const m = M.today, li = el("li", "xp-mod" + (m && m.xp > 0 ? " ok" : m ? " off" : "")); li.id = "xp-mod-" + M.id;
+    const hd = el("div", "xp-mod-h");
+    hd.append(rtIcon(M.id), el("span", "xp-mod-n", M.name), el("span", "xp-mod-l", "Nv " + M.lvl), el("span", "xp-mod-t", m ? (m.xp > 0 ? "+" + m.xp + " hoje" : "0 hoje") : ""));
+    const bar = el("div", "goalbar"); const f = el("span"); f.style.width = Math.min(100, M.cur / M.need * 100) + "%"; bar.appendChild(f);
+    bar.setAttribute("role", "img"); bar.setAttribute("aria-label", M.name + ": " + M.cur + " de " + M.need + " XP para o nível " + (M.lvl + 1));
+    li.append(hd, bar, el("span", "xp-mod-s", M.cur.toLocaleString("pt-BR") + " / " + M.need.toLocaleString("pt-BR") + " XP" + (m ? " · " + xpModWhy(m) : "")));
+    ul.appendChild(li);
+    if (seen[M.id] && M.lvl > seen[M.id]) ups.push(M.name + " subiu para o nível " + M.lvl);
+    seen[M.id] = M.lvl;
+  });
+  card.appendChild(ul);
+  if (seen._geral && X.lvl > seen._geral) ups.unshift("Seu nível subiu para " + X.lvl);
+  seen._geral = X.lvl;
+  if (ups.length) { const m = el("p", "note flash ok", ups.join(" · ") + "!"); m.id = "xp-up"; card.appendChild(m); }
+  try { localStorage.setItem("stek-xp-niveis", JSON.stringify(seen)); } catch (e) {}
   if (P.length) card.appendChild(penBox(P, "xp-pen"));
   const tom = addDaysISO(todayISO(), 1), fails = T.mods.filter(m => !m.min);
-  if (tom >= PEN_START && fails.length) { const n = el("p", "note muted"); n.id = "xp-amanha"; n.textContent = "Se o dia terminar assim, amanhã tem missão de penalidade: " + fails.map(m => m.name + " (" + PEN_TXT[m.id] + ")").join("; ") + "."; card.appendChild(n); }
-  if (seen && X.lvl > seen) { const m = el("p", "note flash ok", "Subiu para o nível " + X.lvl + "!"); m.id = "xp-up"; card.appendChild(m); }
-  try { localStorage.setItem("stek-xp-nivel", String(X.lvl)); } catch (e) {}
+  if (tom >= PEN_START && fails.length) { const n = el("p", "note muted"); n.id = "xp-amanha"; n.textContent = "Se o dia terminar assim, tem missão de penalidade: " + fails.map(m => m.name + " (" + PEN_TXT[m.id] + ")").join("; ") + "."; card.appendChild(n); }
   const more = el("details", "hex-more"); more.id = "xp-more"; more.open = xpUI.open;
   more.addEventListener("toggle", () => { xpUI.open = more.open; });
   more.appendChild(el("summary", null, "Como ganhar XP"));
-  const ul = el("ul", "hex-rows");
+  const rl = el("ul", "hex-rows");
   T.mods.forEach(m => {
     const li = el("li", "hex-row" + (m.min ? "" : " off")); li.id = "xp-row-" + m.id;
     li.append(el("span", "hex-row-n", m.name), el("span", "hex-row-p", m.none ? "Livre" : !m.min ? "Falta" : m.p >= 1 ? "100%" : "Mínimo"), el("span", "hex-row-l you", m.txt));
-    ul.appendChild(li);
+    rl.appendChild(li);
   });
-  more.appendChild(ul);
-  const wk = X.days.slice(-7).reverse().map(d => capFirst(DOW_SHORT[rtDow(d.iso)]) + " " + fmtDate(d.iso).slice(0, 5) + ": " + (d.xp ? "+" + d.xp + (d.pen && d.pen.length ? " (dobro)" : "") : "0" + (d.pen && d.pen.length && !d.penOk && d.iso !== X.today.iso ? " (penalidade)" : "")));
-  more.appendChild(el("p", "note muted", "Últimos dias: " + wk.join(" · ") + ". Total: " + X.total.toLocaleString("pt-BR") + " XP."));
-  more.appendChild(el("p", "note muted", "Regras: o dia só rende XP se você bater o mínimo em todos os módulos. Mínimo em tudo = 100 XP; 100% em tudo = 200 XP; no meio, proporcional. Mínimo / 100%: Inteligência, meta de horas do dia / horas e todas as matérias do dia (Inteligência: horas + 100% das matérias = XP do dia 2×; horas + penalidade cumprida = 1,5×; as duas no mesmo dia = 2,5×); Estamina, cardio ou foco / os dois; Força, metade dos exercícios / todos; Economia, nada pendente há mais de 7 dias / nada pendente; Graça, 1 ritual / todos; Missões, horas mínimas / horas e entregas do dia (dia sem trabalho conta como feito; trabalhar 1h ou mais nele deixa o XP do dia 1,5×). Módulo sem nada no dia conta como feito. A cada nível, o próximo pede mais XP. Missão de penalidade: o módulo que fica abaixo do mínimo num dia ganha uma penalidade só para o dia seguinte (Inteligência: se a meta de horas não fechou, as horas do dia + 1 item em cada matéria; Estamina: +20 min de cardio; Força: " + PEN_FLEX + " flexões; Economia: zerar os pendentes; Graça: +1 ritual; Missões: +1h de trabalho, cobrada no próximo dia de trabalho). Com penalidade pendente o dia não rende XP; cumprida e com o mínimo em tudo, o XP do dia dobra."));
+  more.appendChild(rl);
+  const wk = X.days.slice(-7).reverse().map(d => capFirst(DOW_SHORT[rtDow(d.iso)]) + " " + fmtDate(d.iso).slice(0, 5) + ": +" + d.xp);
+  more.appendChild(el("p", "note muted", "Últimos dias (soma dos módulos): " + wk.join(" · ") + ". Total: " + X.total.toLocaleString("pt-BR") + " XP."));
+  more.appendChild(el("p", "note muted", "Regras: cada módulo ganha o próprio XP e tem o próprio nível; o seu nível é a média dos níveis dos módulos, arredondada. Num dia, o módulo com o mínimo ganha 100 XP; com 100%, 200 XP; no meio, proporcional. Módulo sem nada no dia conta como 100%. Abaixo do mínimo, só aquele módulo fica sem XP no dia. Mínimo / 100%: Inteligência, meta de horas do dia / horas e todas as matérias do dia (100% das matérias = 2×); Estamina, cardio ou foco / os dois; Força, metade dos exercícios / todos; Economia, nada pendente há mais de 7 dias / nada pendente; Graça, 1 ritual / todos; Missões, horas mínimas / horas e entregas do dia (dia sem trabalho conta como feito; trabalhar 1h ou mais nele = 1,5×). Missão de penalidade: o módulo que fica abaixo do mínimo ganha uma penalidade no dia seguinte (Inteligência: as horas do dia + 1 item em cada matéria; Estamina: +20 min de cardio; Força: " + PEN_FLEX + " flexões; Economia: zerar os pendentes; Graça: +1 ritual; Missões: +1h de trabalho, cobrada no próximo dia de trabalho). Pendente, aquele módulo não ganha XP no dia; cumprida, o XP dele dobra (Inteligência: 1,5×; 2,5× com 100% das matérias). A cada nível, o próximo pede mais XP. Os dias passados ficam guardados (ontem ainda aceita o que você esqueceu de anotar): mudar uma meta ou um plano vale daqui para frente."));
   card.appendChild(more);
   return card;
 }
@@ -10613,7 +10706,8 @@ function mergeKey(k, a, b) {
     // sessão ajustada à mão (e = quando foi editada): vale a versão editada mais recente
     const by = {}; (L.s || []).concat(R.s || []).forEach(x => { if (!x || !x.id) return; const o = by[x.id]; if (!o || (x.e || 0) >= (o.e || 0)) by[x.id] = x; });
     const cut = Date.now() - 120 * 86400000;
-    return JSON.stringify({ s: Object.values(by).filter(x => x.b >= cut).sort((x, y) => x.a - y.a) });
+    const xp = Object.assign({}, R.xp || {}); Object.keys(L.xp || {}).forEach(d => { const l = L.xp[d], r = xp[d]; if (!r || (l && (l.at || 0) < (r.at || 0))) xp[d] = l; });
+    return JSON.stringify({ s: Object.values(by).filter(x => x.b >= cut).sort((x, y) => x.a - y.a), xp });
   }
   if (/^treino-logs/.test(k)) {
     const out = Object.assign({}, R);

@@ -813,7 +813,6 @@ input[aria-invalid="true"] { border-color: var(--bad) !important; }
 .man-val-row input { flex: 1 1 160px; min-width: 0; }
 .man-add, .man-link { margin-top: 10px; }
 .man-warn { color: var(--warn); }
-.rt-lock-note { grid-area: conc; justify-self: end; align-self: start; font-size: 12px; color: var(--muted); }
 .rt-sub.rt-lock-in { font-size: 12px; }
 .rt-late { border-color: var(--warn); }
 .undo-box { border-color: var(--warn); }
@@ -10123,8 +10122,8 @@ function rtTodayNodes(R, nowMin) {
     if (isNow && !running) tx.appendChild(el("span", "st pend rt-now", "Agora"));
     btn.appendChild(tx); btn.addEventListener("click", go); li.appendChild(btn);
     if (!r.over && !r.b.part && !running && !it.running) li.appendChild(rtWhenCtl(it.key, r.s, itPin));
-    if (it.lock && it.lockNote) tx.appendChild(el("span", "rt-sub rt-lock-in", it.lockNote));
-    if (it.lock) { if (!it.lockNote) li.appendChild(el("span", "rt-lock-note", "Só conclui salvando o saldo.")); }
+    // aviso de que o card fecha sozinho: vai junto do texto (no canto direito ele espremia o título no celular)
+    if (it.lock) tx.appendChild(el("span", "rt-sub rt-lock-in", it.lockNote || "Só conclui salvando o saldo."));
     else if (!r.b.part || (r.over && !R.blocks.some(b => b.it === it && !b.part))) {
       // Concluir no canto de cima e Pular hoje no de baixo, longe um do outro para não tocar errado
       const ok = el("button", "linkbtn rt-conc", "Concluir"); ok.type = "button"; ok.id = "rt-conc-" + it.key; ok.addEventListener("click", () => rtConclude(it, true));

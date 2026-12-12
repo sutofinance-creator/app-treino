@@ -3428,13 +3428,19 @@ let stAudio = null, stWake = null, stLastPhase = null;
 
 function loadStamina() {
   try { const v = JSON.parse(localStorage.getItem(STAM_KEY)); stamina = v && v.days ? v : null; } catch (e) { stamina = null; }
-  if (stamina) stamina.goals = Object.assign({ weekMin: 150, focusMin: 10 }, stamina.goals);
+  if (stamina) stamina.goals = Object.assign({ weekMin: 150, focusMin: 10 }, ST_DAY_DEF, stamina.goals);
   settleStamina();
 }
-function stam() { return stamina || { goals: { weekMin: 150, focusMin: 10 }, days: {}, timer: null, age: null }; }
-function stGoalsAt(iso) { const s = stam(); return goalAt(s.goalLog, iso, { weekMin: s.goals.weekMin, focusMin: s.goals.focusMin }); }
-function setStGoals(patch) { const st = ensureStamina(); if (st.timer && patch.focusMin != null && patch.focusMin !== st.goals.focusMin) stStop(true); st.goals = Object.assign({}, st.goals, goalLogPush(st, { weekMin: st.goals.weekMin, focusMin: st.goals.focusMin }, patch)); saveStamina(); }
-function ensureStamina() { if (!stamina) stamina = { version: 1, goals: { weekMin: 150, focusMin: 10 }, days: {}, timer: null, age: null }; return stamina; }
+/* A partir de ST_V2 o cardio tem mínimo por dia: cardioDay em dia sem musculação, cardioTrain em dia com musculação
+   (marcado no calendário da Força ou com treino anotado). O dia da Estamina fecha com o cardio E o foco (meditação) do dia.
+   A meta da semana (weekMin) fica só para acompanhar o total da semana. */
+const ST_V2 = "2026-12-12", ST_DAY_DEF = { cardioDay: 40, cardioTrain: 10 };
+function stam() { return stamina || { goals: Object.assign({ weekMin: 150, focusMin: 10 }, ST_DAY_DEF), days: {}, timer: null, age: null }; }
+const stGoalCur = g => ({ weekMin: g.weekMin, focusMin: g.focusMin, cardioDay: g.cardioDay ?? ST_DAY_DEF.cardioDay, cardioTrain: g.cardioTrain ?? ST_DAY_DEF.cardioTrain });
+// entradas antigas do histórico não têm o cardio por dia: valem os padrões (não o valor de hoje)
+function stGoalsAt(iso) { const s = stam(), cur = stGoalCur(s.goals); if (!Array.isArray(s.goalLog) || !s.goalLog.length) return cur; return Object.assign({}, ST_DAY_DEF, goalAt(s.goalLog, iso, { weekMin: cur.weekMin, focusMin: cur.focusMin })); }
+function setStGoals(patch) { const st = ensureStamina(); if (st.timer && patch.focusMin != null && patch.focusMin !== st.goals.focusMin) stStop(true); st.goals = Object.assign({}, st.goals, goalLogPush(st, stGoalCur(st.goals), patch)); saveStamina(); }
+function ensureStamina() { if (!stamina) stamina = { version: 1, goals: Object.assign({ weekMin: 150, focusMin: 10 }, ST_DAY_DEF), days: {}, timer: null, age: null }; return stamina; }
 function saveStamina() {
   try { localStorage.setItem(STAM_KEY, JSON.stringify(stamina)); setStatus("Salvo no celular", "ok"); }
   catch (e) { setStatus("Não foi possível salvar neste navegador", "err"); }
@@ -3465,7 +3471,7 @@ function weekDays(start) { const [y, m, d] = start.split("-").map(Number); retur
 function weekEq(iso, onlyBefore) { return weekDays(weekStart(iso)).filter(d => !onlyBefore || d < iso).reduce((a, d) => a + stEqMin(d), 0); }
 function focusStreak(iso) {
   const [y, m, d] = iso.split("-").map(Number); let n = 0;
-  for (let i = 0; i < 400; i++) { const day = ymd(new Date(y, m - 1, d - i)); if (stKindSec(day, "foco") >= stGoalsAt(day).focusMin * 60) n++; else if (i === 0) continue; else break; }
+  for (let i = 0; i < 400; i++) { const day = ymd(new Date(y, m - 1, d - i)); const fg = stGoalsAt(day).focusMin, fs = stKindSec(day, "foco"); if (fg > 0 ? fs >= fg * 60 : fs > 0) n++; else if (i === 0) continue; else break; }
   return n;
 }
 function strengthDay(iso) {
@@ -3511,6 +3517,12 @@ function stTrainDay(iso) {
 }
 // sel: prática escolhida na tela. Escolher Pós-treino (ou registrar tempo nele) num dia de treino faz 15 min fecharem o cardio.
 function cardioPlan(iso, sel) {
+  if (iso >= ST_V2) {
+    const g = stGoalsAt(iso), tr = stTrainDay(iso);
+    if (tr) { const t = Math.round(g.cardioTrain || 0); return { pid: "pos", target: t, optional: !(t > 0), train: true, why: t > 0 ? "Dia de musculação: " + t + " min de cardio (pode ser logo depois do treino)." : "Dia de musculação: sem mínimo de cardio." }; }
+    const t = Math.round(g.cardioDay || 0), x4done = weekDays(weekStart(iso)).some(d => d < iso && stSec(d, "x4") >= 900), pid = x4done ? "z2" : "x4";
+    return { pid, target: t, optional: !(t > 0), why: t > 0 ? "Dia sem musculação: " + t + " min de cardio" + (pid === "x4" ? ". Sugestão: o intervalado 4x4 da semana ainda não foi feito." : ".") : "Dia sem musculação: sem mínimo de cardio." };
+  }
   const sd = strengthDay(iso), goal = stGoalsAt(iso).weekMin;
   const POS_WHY = "Dia de musculação: 15 min de cardio depois do treino já completam o cardio do dia.";
   if (sd) return { pid: "pos", target: 15, optional: true, why: POS_WHY };
@@ -3597,6 +3609,8 @@ function staminaTasks() {
   const iso = todayISO(), s = stam();
   const plan = cardioPlan(iso), csec = stKindSec(iso, "cardio"), ct = plan.target * 60;
   const fsec = stKindSec(iso, "foco"), fg = s.goals.focusMin * 60;
+  // mínimo 0 (ajustado em Metas): aquele item não aparece como pendência
+  if (!(ct > 0) && !(fg > 0)) return { free: true, freeText: "Hoje não tem mínimo de cardio nem de meditação.", tasks: [] };
   return { tasks: [
     { id: "task-cardio", title: "Cardio: " + practice(plan.pid).name, optional: plan.optional, complete: csec >= ct, pct: Math.min(1, csec / ct), live: "st-home",
       label: csec >= ct ? "Concluído" : (plan.optional ? "Opcional · " : "") + Math.floor(csec / 60) + "/" + plan.target + " min",
@@ -3604,7 +3618,7 @@ function staminaTasks() {
     { id: "task-foco", title: "Foco: " + s.goals.focusMin + " min", complete: fsec >= fg, pct: Math.min(1, fsec / fg), live: "st-home",
       label: fsec >= fg ? "Concluído" : Math.floor(fsec / 60) + "/" + s.goals.focusMin + " min",
       sub: fsec >= fg ? "Prática de foco feita hoje." : "Meditação ou respiração lenta. Um bom momento é logo antes de estudar.", go: () => enterStamina("est-hoje", "foco") }
-  ] };
+  ].filter(t => t.id === "task-cardio" ? ct > 0 : fg > 0) };
 }
 
 /* ---------- telas ---------- */
@@ -3822,14 +3836,14 @@ function renderStPraticas(main) {
   head2(main, "Práticas", "Metas, faixas de frequência cardíaca e como fazer cada prática.");
   const gs = el("section", "guide"); gs.appendChild(el("h3", null, "Metas"));
   const grow = el("div", "inputs two");
-  [["weekMin", "Cardio por semana (min)", 30, 1500], ["focusMin", "Foco por dia (min)", 1, 90]].forEach(([k, t, lo, hi]) => {
+  [["cardioDay", "Cardio por dia sem treino (min)", 0, 300], ["cardioTrain", "Cardio por dia com treino (min)", 0, 300], ["focusMin", "Meditação por dia (min)", 0, 120], ["weekMin", "Cardio por semana, para acompanhar (min)", 30, 1500]].forEach(([k, t, lo, hi]) => {
     const fd = el("div", "field"); const l = el("label", null, t); l.htmlFor = "st-goal-" + k;
-    const i = el("input"); i.id = "st-goal-" + k; i.inputMode = "numeric"; i.value = String(s.goals[k]);
-    i.addEventListener("change", () => { const v = Math.round(parseNum(i.value) || 0); if (v >= lo && v <= hi) setStGoals({ [k]: v }); i.value = String(stam().goals[k]); });
+    const i = el("input"); i.id = "st-goal-" + k; i.inputMode = "numeric"; i.value = String(stGoalCur(s.goals)[k]);
+    i.addEventListener("change", () => { const v = Math.round(parseNum(i.value) || 0); if (i.value.trim() !== "" && v >= lo && v <= hi) setStGoals({ [k]: v }); i.value = String(stGoalCur(stam().goals)[k]); });
     fd.append(l, i); grow.appendChild(fd);
   });
   gs.appendChild(grow);
-  gs.appendChild(el("p", "note muted", "A OMS recomenda para adultos de 150 a 300 min por semana de atividade aeróbica moderada, ou de 75 a 150 min de vigorosa. Aqui os minutos vigorosos contam em dobro."));
+  gs.appendChild(el("p", "note muted", "Os mínimos do dia são o cardio (com ou sem treino) e a meditação: o dia fecha com os dois. A meta da semana não muda o mínimo, só acompanha o total. A OMS recomenda para adultos de 150 a 300 min por semana de atividade aeróbica moderada, ou de 75 a 150 min de vigorosa. Aqui os minutos vigorosos contam em dobro."));
   main.appendChild(gs);
 
   const hr = el("section", "guide"); hr.appendChild(el("h3", null, "Frequência cardíaca"));
@@ -7536,8 +7550,14 @@ const expanded = new Set();
 function exerciseDone(r) { return !!(r && (r.kg != null || r.sets != null || r.reps != null)); }
 
 // treino do dia conta como feito com metade ou mais dos exercícios anotados (é o mínimo do XP da Força)
-const FORCA_OK = 0.5;
-function fOkPart(done, total) { return total > 0 && done / total >= FORCA_OK; }
+/* Mínimos que o usuário ajusta em Metas e que não têm meta própria no módulo (com histórico: mudar vale a partir de hoje):
+   forcaPct = % dos exercícios do treino; gracaN = rituais por dia; ecoDays = dias que um lançamento pode ficar pendente. */
+const MIN_DEF = { forcaPct: 50, gracaN: 1, ecoDays: 7 };
+function minsCfg() { const o = typeof rotina !== "undefined" && rotina && rotina.mins; return Object.assign({}, MIN_DEF, o && o.v); }
+function minsAt(iso) { const o = typeof rotina !== "undefined" && rotina && rotina.mins; return goalAt(o && o.goalLog, iso, minsCfg()); }
+function setMins(patch) { const r = ensureRotina(); r.mins = r.mins || {}; r.mins.v = goalLogPush(r.mins, minsCfg(), patch); saveRotina(); }
+function forcaOk(iso) { return Math.min(1, Math.max(0.01, (minsAt(iso || todayISO()).forcaPct || 50) / 100)); }
+function fOkPart(done, total, iso) { return total > 0 && done / total >= forcaOk(iso); }
 function forcaTasks() {
   if (!profileId) return { setup: true, setupLabel: "Escolha seu plano", setupText: "Escolha seu plano de treino para ver as tarefas de cada dia.", tasks: [] };
   const today = todayISO(), sd = strengthDay(today);
@@ -7546,8 +7566,8 @@ function forcaTasks() {
   if (!w) return { free: true, freeText: "Hoje não está marcado como dia de treino no calendário. Nada pendente.", tasks: [] };
   const rec = (state.logs[todayISO()] && state.logs[todayISO()].e) || {};
   const done = w.ex.filter(x => exerciseDone(rec[x.id])).length, total = w.ex.length, all = done === total;
-  // metade ou mais dos exercícios: o treino conta como feito (mesma regra do XP), e o que ficou de fora aparece como pendente
-  const ok = all || fOkPart(done, total), left = w.ex.filter(x => !exerciseDone(rec[x.id])).map(x => x.name);
+  // o mínimo dos exercícios (Metas; padrão: metade): o treino conta como feito (mesma regra do XP), e o que ficou de fora aparece como pendente
+  const ok = all || fOkPart(done, total, today), left = w.ex.filter(x => !exerciseDone(rec[x.id])).map(x => x.name);
   return { tasks: [{ id: "task-" + w.id, title: w.name, optional: !!w.optional, complete: ok, pct: done / total,
     label: all ? "Concluído" : ok ? "Feito · " + done + "/" + total : (w.optional ? "Opcional · " : "") + done + "/" + total,
     sub: all ? "Todos os exercícios registrados hoje." : ok ? "Treino contado como feito. Ficou pendente: " + listPt(left) + "." : (w.focus ? w.focus + " " : "") + "Faltam " + (total - done) + " de " + total + " exercícios.",
@@ -7646,20 +7666,28 @@ function renderMetas(main) {
     s.appendChild(ch); main.appendChild(s);
   }
   if (modOn("estamina")) {
-    const s = sec("estamina", "Cardio e foco", "O cardio é uma meta da semana: a Rotina divide pelos dias. O foco é por dia.");
-    const g = stam().goals, r = el("div", "inputs two");
-    r.append(num(s, "meta-st-week", "Cardio por semana", g.weekMin, "min", 30, 1500, 5, v => setStGoals({ weekMin: v })), num(s, "meta-st-foco", "Foco por dia", g.focusMin, "min", 1, 90, 1, v => setStGoals({ focusMin: v })));
+    const s = sec("estamina", "Cardio e meditação", "O dia fecha com o cardio e a meditação (ou respiração lenta) do dia. Dia com treino é o marcado no calendário da Força ou com treino anotado. Com 0, aquele item não tem mínimo.");
+    const g = stGoalCur(stam().goals), r = el("div", "inputs one");
+    r.append(num(s, "meta-st-cdia", "Cardio por dia sem treino", g.cardioDay, "min", 0, 300, 5, v => setStGoals({ cardioDay: v })),
+      num(s, "meta-st-ctreino", "Cardio por dia com treino", g.cardioTrain, "min", 0, 300, 5, v => setStGoals({ cardioTrain: v })),
+      num(s, "meta-st-foco", "Meditação por dia", g.focusMin, "min", 0, 120, 1, v => setStGoals({ focusMin: v })));
     s.appendChild(r); main.appendChild(s);
   }
   if (modOn("forca")) {
-    const s = sec("forca", "Treino", "Os dias de treino são os que estão marcados no calendário da Força. O mínimo do dia é fazer metade dos exercícios do treino.");
+    const s = sec("forca", "Treino", "Os dias de treino são os que estão marcados no calendário da Força. O treino conta como feito com esta parte dos exercícios; o que faltar aparece como pendente.");
+    const r = el("div", "inputs one"); r.appendChild(num(s, "meta-fx-pct", "Mínimo de exercícios do treino", minsCfg().forcaPct, "%", 10, 100, 5, v => setMins({ forcaPct: v }))); s.appendChild(r);
     link(s, "meta-fx-go", "Abrir o calendário de treinos", () => enterForca("progresso")); main.appendChild(s);
   }
   if (modOn("graca")) {
-    const s = sec("graca", "Rituais", "Cada ritual tem quantas vezes por dia, em quais dias e o tempo de cada vez.");
+    const s = sec("graca", "Rituais", "Quantos rituais fecham o dia (nunca mais do que o dia tem planejado). Cada ritual tem quantas vezes por dia, em quais dias e o tempo de cada vez.");
+    const r = el("div", "inputs one"); r.appendChild(num(s, "meta-gr-n", "Mínimo de rituais por dia", minsCfg().gracaN, "rituais", 1, 20, 1, v => setMins({ gracaN: v }))); s.appendChild(r);
     link(s, "meta-gr-go", "Abrir os rituais", () => enterGraca("gr-rituais")); main.appendChild(s);
   }
-  if (modOn("financas")) main.appendChild(sec("financas", "Economia", "O mínimo do dia é não ter lançamento pendente há mais de 7 dias."));
+  if (modOn("financas")) {
+    const s = sec("financas", "Economia", "O dia fecha sem lançamento pendente há mais desses dias e com os saldos das contas à mão salvos. Para o XP do dia, nada pode ficar pendente.");
+    const r = el("div", "inputs one"); r.appendChild(num(s, "meta-eco-d", "Dias que um lançamento pode ficar pendente", minsCfg().ecoDays, "dias", 0, 60, 1, v => setMins({ ecoDays: v }))); s.appendChild(r);
+    main.appendChild(s);
+  }
   {
     // horas do dia que não vão para os módulos: o que sobra é o teto de horas que rende XP (100 por hora)
     const s = sec("xp", "Horas do dia (XP)", "O XP mede o tempo que você dá aos módulos. Das 24h do dia, tire o que não vai para eles; o que sobra é o máximo de horas que rende XP (100 XP por hora, fora os bônus e os valores fixos de Graça, Economia e Estamina).");
@@ -8557,6 +8585,10 @@ function xpMod(id, iso) {
   }
   if (id === "estamina") {
     const cp = cardioPlan(iso), cm = Math.floor(stKindSec(iso, "cardio") / 60), fm = Math.floor(stKindSec(iso, "foco") / 60), fg = stGoalsAt(iso).focusMin;
+    if (iso >= ST_V2) {
+      const c = cp.optional || cm >= cp.target, f = !(fg > 0) || fm >= fg;
+      return { min: c && f, p: c && f ? 1 : 0, txt: "Cardio " + (cp.optional ? "sem mínimo" : cm + " de " + cp.target + " min") + " · meditação " + fm + " de " + fg + " min" };
+    }
     const c = cp.optional || cm >= cp.target, f = fm >= fg;
     return { min: c || f, p: c && f ? 1 : 0, txt: "Cardio " + (cp.optional && cm < cp.target ? "opcional" : cm + " de " + cp.target + " min") + " · foco " + fm + " de " + fg + " min" };
   }
@@ -8564,15 +8596,16 @@ function xpMod(id, iso) {
     const wo = rtWorkout(iso); if (!wo) return { min: true, p: 1, none: true, txt: "Sem treino marcado" };
     const rec = (state.logs[iso] && state.logs[iso].e) || {};
     const tot = wo.w ? wo.w.ex.length : 1, dn = wo.w ? wo.w.ex.filter(x => exerciseDone(rec[x.id])).length : (hasEntries(iso) ? 1 : 0), fr = tot ? dn / tot : 0;
-    return { min: fr >= FORCA_OK, p: fr >= FORCA_OK ? Math.min(1, (fr - FORCA_OK) / (1 - FORCA_OK)) : 0, txt: (wo.w ? wo.w.name : "Treino") + ": " + dn + " de " + tot + " exercícios" };
+    const ok = forcaOk(iso);
+    return { min: fr >= ok, p: fr >= ok ? (ok >= 1 ? 1 : Math.min(1, (fr - ok) / (1 - ok))) : 0, txt: (wo.w ? wo.w.name : "Treino") + ": " + dn + " de " + tot + " exercícios" };
   }
   if (id === "financas") {
-    const lim = addDaysISO(iso, -7);
+    const ed = Math.max(0, Math.round(minsAt(iso).ecoDays ?? 7)), lim = addDaysISO(iso, -ed);
     const pend = finPendOn(iso);
     const old = pend.filter(t => t.date < lim).length, miss = manMissOn(iso);
     // o dia da Economia só fecha com o saldo salvo nas contas à mão (Binance, CM Capital…)
     const parts = [];
-    if (pend.length) parts.push(pend.length + " pendente(s)" + (old ? ", " + old + " com mais de 7 dias" : ""));
+    if (pend.length) parts.push(pend.length + " pendente(s)" + (old ? ", " + old + " com mais de " + ed + (ed === 1 ? " dia" : " dias") : ""));
     if (miss.length) parts.push("saldo de " + miss.map(a => a.name).join(" e ") + " não salvo");
     return { min: !old && !miss.length, p: pend.length || miss.length ? 0 : 1, txt: parts.length ? parts.join(" · ") : "Nada pendente" };
   }
@@ -8580,7 +8613,9 @@ function xpMod(id, iso) {
     const plan = grTodayPlan(iso).filter(r => !r.created || r.created <= iso);
     if (!plan.length) return { min: true, p: 1, none: true, txt: "Sem ritual no dia" };
     const need = plan.reduce((a, r) => a + Math.max(1, r.times || 1), 0), done = plan.reduce((a, r) => a + Math.min(Math.max(1, r.times || 1), grRec(iso, r.id).count || 0), 0);
-    return { min: done >= 1, p: need > 1 ? Math.max(0, (done - 1) / (need - 1)) : (done >= 1 ? 1 : 0), txt: done + " de " + need + " ritual(is)" };
+    // mínimo de rituais (Metas; padrão 1), nunca acima do que o dia tem planejado
+    const nmin = Math.max(1, Math.min(need, Math.round(minsAt(iso).gracaN || 1)));
+    return { min: done >= nmin, nmin, p: need > nmin ? Math.max(0, (done - nmin) / (need - nmin)) : (done >= nmin ? 1 : 0), txt: done + " de " + need + " ritual(is)" + (nmin > 1 ? " · mínimo " + nmin : "") };
   }
   if (id === "missoes") {
     if (!msWorkDay(iso) || iso < msSince()) return { min: true, p: 1, none: true, txt: "Dia sem trabalho" };
@@ -8671,9 +8706,9 @@ function penToday() { return penList(todayISO(), xpStarts()); }
    - Dias a partir de XP_FREEZE ficam guardados (actlog.xp) quando passam de ontem: mudar metas ou planos depois não mexe no
      passado. Ontem continua aberto para anotar algo esquecido.
    - A partir de XP_V2, Graça e Economia rendem um valor fixo, fora da conta das horas do dia (não reduz nem é reduzido):
-     Graça, 100 XP com 1 ritual no dia; bônus de 50 por ritual a mais.
+     Graça, 100 XP com o mínimo de rituais do dia (Metas; padrão 1); bônus de 50 por ritual a mais.
      Economia, 100 XP com todas as tarefas do dia (nada pendente e os saldos salvos); bônus de 50 no dia com investimento.
-     Estamina, 100 XP com o mínimo do dia (cardio ou foco feito); o tempo além do mínimo continua por tempo (100 XP por hora,
+     Estamina, 100 XP com o mínimo do dia (cardio e meditação feitos); o tempo além do mínimo continua por tempo (100 XP por hora,
      dentro da conta das horas do dia).
      Penalidade cumprida: o bônus vale em dobro. */
 const XP_FREEZE = "2026-12-12", XP_HOUR = 100;
@@ -8699,11 +8734,16 @@ function xpFix(m, iso) {
   if (iso < XP_V2 || !XP_FIX[m.id]) return null;
   if (m.id === "estamina") {
     const cp = cardioPlan(iso), fg = stGoalsAt(iso).focusMin, cs = stKindSec(iso, "cardio"), fs = stKindSec(iso, "foco");
+    if (iso >= ST_V2) {
+      // mínimo = cardio do dia + meditação do dia (os dois); o resto do tempo rende por tempo
+      const req = (cp.optional ? 0 : cp.target) + (fg > 0 ? fg : 0), mh = req / 60, h = (cs + fs) / 3600;
+      return { ok: !!m.min && req > 0, time: true, mh, h, ext: Math.max(0, h - mh) };
+    }
     const met = [cp.target > 0 && cs >= cp.target * 60 ? cp.target : null, fg > 0 && fs >= fg * 60 ? fg : null].filter(x => x != null);
     const mh = met.length ? Math.min(...met) / 60 : 0, h = (cs + fs) / 3600;
     return { ok: !!m.min && met.length > 0, time: true, mh, h, ext: met.length ? Math.max(0, h - mh) : 0 };
   }
-  if (m.id === "graca") { const n = grDayCount(iso); return { ok: !!m.min && n >= 1, nb: Math.max(0, n - 1), n }; }
+  if (m.id === "graca") { const n = grDayCount(iso), nm = m.nmin || Math.max(1, Math.round(minsAt(iso).gracaN || 1)); return { ok: !!m.min && n >= nm, nb: Math.max(0, n - nm), n, nm }; }
   const act = xpHours("financas", iso) > 0, inv = finInvestOn(iso);
   return { ok: !!m.min && m.p >= 1 && act, nb: inv ? 1 : 0, act, inv };
 }
@@ -8729,7 +8769,7 @@ function xpMinHours(id, iso) {
   if (id === "inteligencia") return goalSec(iso) / 3600;
   if (id === "missoes") return msWorkDay(iso) ? msGoalSec(iso) / 3600 : 0;
   if (id === "estamina") { const cp = cardioPlan(iso), fg = stGoalsAt(iso).focusMin; return (cp.optional ? 0 : Math.min(cp.target, fg)) / 60; }
-  if (id === "forca") return FORCA_DIA_SEC * FORCA_OK / 3600;
+  if (id === "forca") return FORCA_DIA_SEC * forcaOk(iso) / 3600;
   if (id === "graca") { const c = grData().rituals.reduce((a, r) => a + (grRec(iso, r.id).count || 0), 0); return c ? grDaySec(iso) / c / 3600 : 0; }
   return 0;
 }
@@ -8827,13 +8867,14 @@ function xpModWhy(m) {
     const f = m.fix, F = XP_FIX[m.id], B = XP_FIX_BONUS[m.id] * (m.mult || 1), dob = m.mult > 1 ? " (dobrado: penalidade cumprida)" : "";
     if (m.mp && m.mp.length && !m.pd) return "Sem XP até cumprir a penalidade";
     if (m.id === "estamina") {
-      if (!f.ok) return m.min ? "Cardio opcional hoje (fazer o cardio ou o foco do dia rende " + F + " XP)" : "Falta o mínimo (cardio ou foco)";
+      if (!f.ok) return m.min ? "Livre hoje (sem mínimo de cardio e meditação)" : "Falta o mínimo (cardio e meditação do dia)";
       const t = x => fmtHM(Math.round(x * 3600)), bx = Math.round(XP_HOUR * m.extra * m.mult);
       return "Mínimo: " + F + (m.extra > 0 ? " + " + t(m.extra) + " além: " + bx + dob : " · cada hora além: +" + XP_HOUR) + (m.k < 1 ? " · dia passou das horas para os módulos, tempo ajustado" : "");
     }
     if (m.id === "graca") {
-      if (!f.ok) return m.none ? "Livre hoje (1 ritual rende " + F + " XP)" : "Falta o mínimo (1 ritual)";
-      return f.n + (f.n === 1 ? " ritual: " : " rituais: ") + F + (f.nb ? " + " + f.nb + " a mais × " + B + dob : " · cada ritual a mais: +" + B);
+      const rw = n => n + (n === 1 ? " ritual" : " rituais");
+      if (!f.ok) return m.none ? "Livre hoje (" + rw(f.nm) + " " + (f.nm === 1 ? "rende " : "rendem ") + F + " XP)" : "Falta o mínimo (" + rw(f.nm) + ")";
+      return rw(f.n) + ": " + F + (f.nb ? " + " + f.nb + " a mais × " + B + dob : " · cada ritual a mais: +" + B);
     }
     if (!f.ok) return !m.min ? "Falta o mínimo" : m.p < 1 ? "Falta terminar as tarefas do dia" : "Nenhuma tarefa feita hoje";
     return "Tarefas do dia: " + F + (f.nb ? " + investimento: " + B + dob : " · investir hoje: +" + B);
@@ -8850,7 +8891,7 @@ function xpCard() {
   const X = xpState(); if (!X) return el("div");
   const card = el("section", "guide xp-card"); card.id = "xp";
   let seen = {}; try { const v = JSON.parse(localStorage.getItem("stek-xp-niveis") || "{}"); if (v && typeof v === "object") seen = v; } catch (e) {}
-  const T = X.today, P = T.pen || [], DC = xpDayAt(todayISO());
+  const T = X.today, P = T.pen || [], DC = xpDayAt(todayISO()), MC = minsAt(todayISO());
   const top = el("div", "xp-top");
   const badge = el("div", "xp-lvl"); badge.append(el("span", "xp-lvl-l", "Nível"), el("span", "xp-lvl-n", String(X.lvl)));
   const info = el("div", "xp-info");
@@ -8893,7 +8934,7 @@ function xpCard() {
   more.appendChild(rl);
   const wk = X.days.slice(-7).reverse().map(d => capFirst(DOW_SHORT[rtDow(d.iso)]) + " " + fmtDate(d.iso).slice(0, 5) + ": +" + d.xp);
   more.appendChild(el("p", "note muted", "Últimos dias (soma dos módulos): " + wk.join(" · ") + ". Total: " + X.total.toLocaleString("pt-BR") + " XP."));
-  more.appendChild(el("p", "note muted", "Regras: o XP mede tempo e esforço. Das 24h do dia saem as horas dormidas (" + fmtHours(DC.sleep) + "), as de necessidades básicas/higiene (" + fmtHours(DC.needs) + ") e as perdidas (" + fmtHours(DC.lost) + "), que você define em Metas; as outras " + fmtHours(T.dayH) + " podem ir para os módulos, e cada hora num módulo vale 100 XP: até " + (XP_HOUR * T.dayH).toLocaleString("pt-BR") + " XP por dia pelo tempo, sem os bônus. Tempo de cada módulo: Inteligência, estudo; Estamina, cardio e foco além do mínimo; Força, 1h30 de academia proporcional aos exercícios feitos; Missões, trabalho. O tempo é contado em segundos e arredondado só no total do dia (100 XP por hora = cerca de 1,7 XP por minuto). Graça, Economia e Estamina rendem um valor fixo com o mínimo do dia, fora dessa conta de horas: Estamina, " + XP_FIX.estamina + " XP com o cardio ou o foco do dia, e o tempo além do mínimo conta por tempo (100 XP por hora); Graça, " + XP_FIX.graca + " XP com 1 ritual no dia e bônus de " + XP_FIX_BONUS.graca + " por ritual a mais; Economia, " + XP_FIX.financas + " XP com todas as tarefas do dia (nada pendente e os saldos salvos) e bônus de " + XP_FIX_BONUS.financas + " no dia com investimento. Se o tempo somado dos módulos passar das " + fmtHours(T.dayH) + ", o tempo de todos é reduzido na mesma proporção. Cada módulo tem o próprio nível; o seu nível é a média dos níveis, arredondada. Abaixo do mínimo, só aquele módulo fica sem XP no dia. Os bônus valem só sobre o que passa do mínimo do módulo (o tempo além dele; em Graça, os rituais a mais; em Economia, o investimento). Mínimo / 100%: Inteligência, meta de horas do dia / horas e todas as matérias do dia (100% das matérias = 2×); Estamina, cardio ou foco / os dois; Força, metade dos exercícios / todos; Economia, nada pendente há mais de 7 dias / nada pendente (para o XP, nada pendente e os saldos salvos); Graça, 1 ritual / todos; Missões, horas mínimas / horas e entregas do dia (dia sem trabalho conta como feito; trabalhar 1h ou mais nele = 1,5×). Missão de penalidade: o módulo que fica abaixo do mínimo ganha uma penalidade no dia seguinte (Inteligência: as horas do dia + 1 item em cada matéria; Estamina: +20 min de cardio; Força: " + PEN_FLEX + " flexões; Economia: zerar os pendentes; Graça: +1 ritual; Missões: +1h de trabalho, cobrada no próximo dia de trabalho). Pendente, aquele módulo não ganha XP no dia; cumprida, o bônus vale em dobro (Inteligência: 1,5×; 2,5× com 100% das matérias). A cada nível, o próximo pede mais XP. Os dias passados ficam guardados (ontem ainda aceita o que você esqueceu de anotar): mudar uma meta ou um plano vale daqui para frente."));
+  more.appendChild(el("p", "note muted", "Regras: o XP mede tempo e esforço. Das 24h do dia saem as horas dormidas (" + fmtHours(DC.sleep) + "), as de necessidades básicas/higiene (" + fmtHours(DC.needs) + ") e as perdidas (" + fmtHours(DC.lost) + "), que você define em Metas; as outras " + fmtHours(T.dayH) + " podem ir para os módulos, e cada hora num módulo vale 100 XP: até " + (XP_HOUR * T.dayH).toLocaleString("pt-BR") + " XP por dia pelo tempo, sem os bônus. Tempo de cada módulo: Inteligência, estudo; Estamina, cardio e foco além do mínimo; Força, 1h30 de academia proporcional aos exercícios feitos; Missões, trabalho. O tempo é contado em segundos e arredondado só no total do dia (100 XP por hora = cerca de 1,7 XP por minuto). Graça, Economia e Estamina rendem um valor fixo com o mínimo do dia, fora dessa conta de horas: Estamina, " + XP_FIX.estamina + " XP com o cardio e a meditação do dia, e o tempo além do mínimo conta por tempo (100 XP por hora); Graça, " + XP_FIX.graca + " XP com o mínimo de rituais do dia e bônus de " + XP_FIX_BONUS.graca + " por ritual a mais; Economia, " + XP_FIX.financas + " XP com todas as tarefas do dia (nada pendente e os saldos salvos) e bônus de " + XP_FIX_BONUS.financas + " no dia com investimento. Se o tempo somado dos módulos passar das " + fmtHours(T.dayH) + ", o tempo de todos é reduzido na mesma proporção. Cada módulo tem o próprio nível; o seu nível é a média dos níveis, arredondada. Abaixo do mínimo, só aquele módulo fica sem XP no dia. Os bônus valem só sobre o que passa do mínimo do módulo (o tempo além dele; em Graça, os rituais a mais; em Economia, o investimento). Mínimo / 100%: Inteligência, meta de horas do dia / horas e todas as matérias do dia (100% das matérias = 2×); Estamina, cardio e meditação do dia; Força, " + MC.forcaPct + "% dos exercícios / todos; Economia, nada pendente há mais de " + MC.ecoDays + " dias / nada pendente (para o XP, nada pendente e os saldos salvos); Graça, " + MC.gracaN + (MC.gracaN === 1 ? " ritual" : " rituais") + " / todos; todos os mínimos são ajustados em Metas; Missões, horas mínimas / horas e entregas do dia (dia sem trabalho conta como feito; trabalhar 1h ou mais nele = 1,5×). Missão de penalidade: o módulo que fica abaixo do mínimo ganha uma penalidade no dia seguinte (Inteligência: as horas do dia + 1 item em cada matéria; Estamina: +20 min de cardio; Força: " + PEN_FLEX + " flexões; Economia: zerar os pendentes; Graça: +1 ritual; Missões: +1h de trabalho, cobrada no próximo dia de trabalho). Pendente, aquele módulo não ganha XP no dia; cumprida, o bônus vale em dobro (Inteligência: 1,5×; 2,5× com 100% das matérias). A cada nível, o próximo pede mais XP. Os dias passados ficam guardados (ontem ainda aceita o que você esqueceu de anotar): mudar uma meta ou um plano vale daqui para frente."));
   card.appendChild(more);
   return card;
 }
@@ -9141,11 +9182,11 @@ function rtDemand(iso, plan, sim) {
         exDone = wo.w.ex.filter(x => exerciseDone(rec[x.id])).length;
         exLeft = wo.w.ex.filter(x => !exerciseDone(rec[x.id])).map(x => x.name);
         // metade ou mais: treino feito; o que faltou fica marcado como pendente e não ocupa mais horário
-        dur = exDone >= wo.w.ex.length || fOkPart(exDone, exTot) ? 0 : Math.round(wo.dur * (1 - exDone / wo.w.ex.length));
+        dur = exDone >= wo.w.ex.length || fOkPart(exDone, exTot, iso) ? 0 : Math.round(wo.dur * (1 - exDone / wo.w.ex.length));
       }
       else if (hasEntries(iso)) { dur = 0; exDone = 1; }
       part("forca", "forca", exDone, exTot, wo.w ? "exercícios" : "treino");
-      if (wo.w && exLeft.length && fOkPart(exDone, exTot)) okParts.forca = { credit: exTot - exDone, note: "Ficou pendente: " + listPt(exLeft) + "." };
+      if (wo.w && exLeft.length && fOkPart(exDone, exTot, iso)) okParts.forca = { credit: exTot - exDone, note: "Ficou pendente: " + listPt(exLeft) + "." };
     }
     if (dur > 0) add({ key: "forca", mod: "forca", title: "Treino: " + wo.name, sub: wo.w ? wo.w.focus : "", dur: Math.max(10, dur), win: tw, rank: 1, go: () => {
       // abre o treino do dia já no próximo exercício que falta
@@ -9162,8 +9203,8 @@ function rtDemand(iso, plan, sim) {
     let cp = cardioPlan(iso); const ws = weekStart(iso);
     const pc = pp("pen-cardio");
     if (sim && !isT) {
-      if (cp.pid === "x4" && sim.x4[ws]) cp = Object.assign({}, cp, { pid: "z2", target: practice("z2").target, why: "Cardio leve para somar na meta da semana; o 4x4 já está marcado em outro dia." });
-      if (!cp.optional && weekEq(iso, true) + (sim.eq[ws] || 0) >= stam().goals.weekMin) cp = Object.assign({}, cp, { optional: true, why: cp.why + " A meta da semana já fecha com o que está marcado, então é opcional." });
+      if (cp.pid === "x4" && sim.x4[ws]) cp = iso >= ST_V2 ? Object.assign({}, cp, { pid: "z2", why: "Dia sem musculação: " + cp.target + " min de cardio leve (o 4x4 já está marcado em outro dia)." }) : Object.assign({}, cp, { pid: "z2", target: practice("z2").target, why: "Cardio leve para somar na meta da semana; o 4x4 já está marcado em outro dia." });
+      if (iso < ST_V2 && !cp.optional && weekEq(iso, true) + (sim.eq[ws] || 0) >= stam().goals.weekMin) cp = Object.assign({}, cp, { optional: true, why: cp.why + " A meta da semana já fecha com o que está marcado, então é opcional." });
     }
     const have = isT ? Math.floor(stKindSec(iso, "cardio") / 60) : 0, need = cp.target - have;
     if (sim && need > 0 && !cp.optional) { if (cp.pid === "x4") sim.x4[ws] = true; sim.eq[ws] = (sim.eq[ws] || 0) + need * (practice(cp.pid).factor || 1); }

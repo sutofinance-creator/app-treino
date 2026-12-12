@@ -3898,11 +3898,12 @@ function grScheduled(r, iso) { return (r.days || []).includes(grDow(iso)) && (!r
 function grRec(iso, rid) { const d = grData().days[iso]; return (d && d[rid]) || { sec: 0, count: 0, cur: 0 }; }
 function grRecW(iso, rid) { const g = ensureGraca(); g.days[iso] = g.days[iso] || {}; return g.days[iso][rid] = g.days[iso][rid] || { sec: 0, count: 0, cur: 0 }; }
 function grLimit(r) { return r && r.limit ? Math.round(r.limit * 60) : 0; }
-function grCap(t) { const r = ritual(t.rid), L = grLimit(r); return L ? Math.max(0, L - (t.startCur || 0)) : Infinity; }
-// o tempo do ritual é a meta: ao chegar nele toca o sino e o cronômetro continua até você pausar ou concluir
+/* Graça usa cronômetro: conta para cima, sem fim nem sino; só termina quando você conclui. O tempo de cada vez concluída
+   fica guardado (rec.occ, em segundos) para a Rotina aprender quanto cada ritual leva de fato. */
 function grRun(t) { return t ? Math.max(0, (Date.now() - t.startedAt) / 1000) : 0; }
-function grEnded(t) { const c = grCap(t); return isFinite(c) && grRun(t) >= c; }
-let grEndRung = null;
+// tempo da vez atual: rodando (o que já tinha + o que está contando) ou pausada
+function grCurSec(iso, rid) { const t = grData().timer, cur = grRec(iso, rid).cur || 0; return t && t.rid === rid && t.day === iso ? (t.startCur || 0) + Math.floor(grRun(t)) : cur; }
+function grOccPush(rec, sec) { if (sec >= 30) { rec.occ = (rec.occ || []).concat(Math.round(sec)).slice(-10); } }
 function grSec(iso, rid) {
   const t = grData().timer; let s = grRec(iso, rid).sec;
   if (t && t.rid === rid && t.day === iso) s += Math.floor(grRun(t));
@@ -3931,7 +3932,7 @@ function grStart(rid) {
   const g = ensureGraca(); if (g.timer) grStop(false, true);
   const today = todayISO();
   g.timer = { rid, startedAt: Date.now(), day: today, startCur: grRec(today, rid).cur || 0 };
-  grLastLeft = null; stSoundInit(); if (grLimit(ritual(rid))) stWakeOn();
+  grLastLeft = null; stSoundInit();
   saveGraca();
 }
 // finish = true conta uma vez; false só pausa (o tempo fica guardado para continuar)
@@ -3940,8 +3941,7 @@ function grStop(finish, silent) {
   { const rr = ritual(t.rid); actLog("graca", "gr:" + t.rid, (rr && rr.name) || "Ritual", t.startedAt, Date.now()); }
   const run = Math.floor(grRun(t)), rec = grRecW(t.day, t.rid);
   rec.sec += run;
-  const L = grLimit(ritual(t.rid));
-  if (finish || (L && (t.startCur || 0) + run >= L)) { rec.count = (rec.count || 0) + 1; rec.cur = 0; } else rec.cur = (t.startCur || 0) + run; // pausar depois do tempo completo já conta como feito
+  if (finish) { grOccPush(rec, (t.startCur || 0) + run); rec.count = (rec.count || 0) + 1; rec.cur = 0; } else rec.cur = (t.startCur || 0) + run; // pausar só pausa
   g.timer = null; stWakeOff();
   if (!silent) saveGraca();
 }
@@ -3955,7 +3955,7 @@ function gracaTasks() {
     const need = Math.max(1, r.times || 1), c = grRec(iso, r.id).count || 0;
     return { id: "task-gr-" + r.id, title: r.name, complete: c >= need, pct: Math.min(1, c / need), live: "gr-home",
       label: c >= need ? "Concluído" : (need > 1 ? Math.min(c, need) + "/" + need : (r.limit ? r.limit + " min" : "Pendente")),
-      sub: (r.limit ? r.limit + " min" : "Sem tempo limite") + (need > 1 ? " · " + need + " vezes hoje" : ""), go: () => enterGraca("gr-hoje", r.id) };
+      sub: grDurTxt(r) + (need > 1 ? " · " + need + " vezes hoje" : ""), go: () => enterGraca("gr-hoje", r.id) };
   }) };
 }
 
@@ -4024,11 +4024,12 @@ function grCard(r, n, iso, scheduled) {
   const card = el("section", "card gr-card"); card.id = "gr-" + r.id;
   const top = el("div", "card-top"); const box = el("div");
   const days = (r.days || []).length === 7 ? "todo dia" : [1, 2, 3, 4, 5, 6, 0].filter(w => (r.days || []).includes(w)).map(w => DOW_SHORT[w]).join(", ");
-  box.append(el("p", "ex-name", r.name), el("p", "ex-note", (r.limit ? r.limit + " min" : "Sem tempo limite") + " · " + (need > 1 ? need + " vezes por dia" : "1 vez por dia") + " · " + days));
+  box.append(el("p", "ex-name", r.name), el("p", "ex-note", grDurTxt(r) + " · " + (need > 1 ? need + " vezes por dia" : "1 vez por dia") + " · " + days));
   top.append(el("div", "num", String(n).padStart(2, "0")), box); card.appendChild(top);
 
   const trow = el("div", "timer-row" + (running ? " running" : ""));
-  const td = el("span", "timer", fmtHMS(grSec(iso, r.id))); td.id = "gr-tmr-" + r.id; if (running) { td.dataset.live = "gr-time"; td.dataset.rid = r.id; }
+  // rodando ou pausado: o tempo da vez atual (cronômetro); parado: o total do dia
+  const td = el("span", "timer", fmtHMS(running || rec.cur ? grCurSec(iso, r.id) : grSec(iso, r.id))); td.id = "gr-tmr-" + r.id; if (running) { td.dataset.live = "gr-time"; td.dataset.rid = r.id; }
   const tb = el("div", "timer-btns");
   if (iso === today) {
     const go = el("button", "btn" + (running ? " stop" : ""), running ? "Pausar" : (rec.cur ? "Continuar" : "Iniciar")); go.type = "button"; go.id = "gr-go-" + r.id;
@@ -4037,7 +4038,7 @@ function grCard(r, n, iso, scheduled) {
     if (running || rec.cur) {
       const fin = el("button", "btn", "Concluir"); fin.type = "button"; fin.id = "gr-fin-" + r.id;
       fin.addEventListener("click", () => {
-        if (running) grStop(true); else { const w = grRecW(iso, r.id); w.count = (w.count || 0) + 1; w.cur = 0; saveGraca(); }
+        if (running) grStop(true); else { const w = grRecW(iso, r.id); grOccPush(w, w.cur || 0); w.count = (w.count || 0) + 1; w.cur = 0; saveGraca(); }
         grUI.msg = r.name + ": feito."; renderGraca();
       });
       tb.appendChild(fin);
@@ -4045,17 +4046,8 @@ function grCard(r, n, iso, scheduled) {
   }
   trow.append(td, tb); card.appendChild(trow);
 
-  if (running && grLimit(r)) {
-    const L = grLimit(r), pos = (t.startCur || 0) + grRun(t);
-    const w = el("div", "guide-run lvl-med"); w.id = "gr-guide";
-    w.appendChild(el("span", "gr-phase", r.name));
-    const left = el("span", "gr-left", pos >= L ? "+" + fmtMS(pos - L) : fmtMS(L - pos)); left.id = "gr-gleft";
-    const pbb = el("div", "goalbar thin"); const pff = el("span"); pff.id = "gr-gbar"; pff.style.width = Math.min(100, pos / L * 100) + "%"; pbb.appendChild(pff);
-    const gnx = el("span", "gr-next", pos >= L ? "Tempo completo. Continua contando até você pausar ou concluir." : "Um sino toca quando o tempo acabar"); gnx.id = "gr-gnext";
-    w.append(left, gnx, pbb);
-    card.appendChild(w);
-  } else if (running) card.appendChild(el("p", "ex-note", "Cronômetro rodando. Toque em Concluir quando terminar."));
-  else if (rec.cur && iso === today) card.appendChild(el("p", "ex-note", "Pausado em " + fmtMS(rec.cur) + (r.limit ? " de " + r.limit + " min" : "") + ". Toque em Continuar para seguir ou em Concluir se já terminou."));
+  if (running) card.appendChild(el("p", "ex-note", "Cronômetro rodando. Toque em Concluir quando terminar: o tempo fica guardado e a Rotina aprende quanto este ritual leva."));
+  else if (rec.cur && iso === today) card.appendChild(el("p", "ex-note", "Pausado em " + fmtMS(rec.cur) + ". Toque em Continuar para seguir ou em Concluir se já terminou."));
 
   const line = el("div", "meta");
   line.append(el("span", "presc", Math.min(c, 99) + " de " + need + (need === 1 ? " vez" : " vezes")),
@@ -4073,15 +4065,8 @@ function grCard(r, n, iso, scheduled) {
 
 function updateGracaLive() {
   const t = graca && graca.timer; if (!t) return;
-  if (grEnded(t) && grEndRung !== t.startedAt) {
-    const first = grEndRung === null && grRun(t) - grCap(t) > 5;
-    grEndRung = t.startedAt;
-    if (!first) { const r = ritual(t.rid); stBeep(528, 1200, 3); grUI.msg = (r ? r.name : "Ritual") + ": tempo completo. O cronômetro continua contando até você pausar ou concluir."; }
-    if (state.view === "graca") renderGraca();
-    return;
-  }
   const today = todayISO();
-  document.querySelectorAll('[data-live="gr-time"]').forEach(n => { n.textContent = fmtHMS(grSec(today, n.dataset.rid)); });
+  document.querySelectorAll('[data-live="gr-time"]').forEach(n => { n.textContent = fmtHMS(grCurSec(today, n.dataset.rid)); });
   document.querySelectorAll('[data-live="gr-running"]').forEach(n => { const r = ritual(t.rid); n.textContent = "▶ " + (r ? r.name : "") + " " + fmtHMS(grSec(today, t.rid)); });
   document.querySelectorAll('[data-live="gr-daytime"]').forEach(n => { n.textContent = fmtHM(grData().rituals.reduce((a, r) => a + grSec(today, r.id), 0)); });
   const r = ritual(t.rid), L = grLimit(r);
@@ -4132,9 +4117,10 @@ function grForm(r, onSave, idp, onCancel) {
   const grid = el("div", "inputs two");
   const fld = (id, label, val, mode, ph) => { const f = el("div", "field"); const l = el("label", null, label); l.htmlFor = id; const i = el("input"); i.id = id; i.value = val; if (mode) i.inputMode = mode; if (ph) i.placeholder = ph; f.append(l, i); grid.appendChild(f); return i; };
   const nm = fld(idp + "name", "Nome", r.name || "", null, "Ex.: Rezar o Terço");
-  const lm = fld(idp + "limit", "Tempo limite (min, 0 = sem)", r.limit != null ? String(r.limit) : "", "numeric", "Ex.: 30");
+  const lm = fld(idp + "limit", "Tempo previsto (min, 0 = sem)", r.limit != null ? String(r.limit) : "", "numeric", "Ex.: 30");
   const tm = fld(idp + "times", "Vezes por dia", String(r.times || 1), "numeric");
   form.appendChild(grid);
+  form.appendChild(el("p", "note muted", "O tempo previsto é só o ponto de partida da Rotina: cada vez que você conclui com o cronômetro, ela ajusta pelo tempo que você leva de fato."));
   form.appendChild(el("span", "field-l", "Dias"));
   const days = new Set(r.days || [0, 1, 2, 3, 4, 5, 6]);
   const chips = el("div", "chips"); chips.setAttribute("role", "group"); chips.setAttribute("aria-label", "Dias do ritual");
@@ -9059,12 +9045,12 @@ function rtBase(iso) {
     const b = b0 <= a ? b0 + 1440 : b0, pin = pinOf(f);
     return pin != null ? { a: pin, b: pin + (b - a), name: f.name, id: f.id, pinned: true, normal: f.start } : { a, b, name: f.name, id: f.id };
   }).filter(Boolean).sort((x, y) => x.a - y.a);
-  const durOf = f => { const lf = fxLearned(f.id); return lf ? lf.min : Math.max(5, Math.round(Number(f.dur) || 30)); };
+  const durOf = f => { const lf = fxLearned(f.id, fxCfgDur(f)); return lf ? lf.min : fxCfgDur(f); };
   const anc = mine.filter(f => (f.kind === "wake" || f.kind === "sleep") && pinOf(f) == null).map(f => ({ id: f.id, name: f.name, dur: durOf(f), anchor: f.kind }));
   const ap = rtAnchorPos(fixed, anc, wake, sleep), ancBusy = anc.map(f => ({ a: ap[f.id].a, b: ap[f.id].a + f.dur }));
   const flex = mine.filter(f => ["flex", "wake", "sleep"].includes(f.kind)).map(f => {
-    const cfgDur = Math.max(5, Math.round(Number(f.dur) || 30)), lf = fxLearned(f.id), dur = lf ? lf.min : cfgDur; // aprende com o tempo que você leva de fato
-    const learned = lf && lf.min !== cfgDur ? { from: cfgDur, n: lf.n } : null;
+    const cfgDur = fxCfgDur(f), lf = fxLearned(f.id, cfgDur), dur = lf ? lf.min : cfgDur; // aprende com o tempo que você leva de fato
+    const learned = lf && lf.min !== cfgDur ? { from: cfgDur, n: lf.n, full: lf.full } : null;
     const pin = pinOf(f);
     if (pin != null) return { id: f.id, name: f.name, dur, ideal: pin, pinned: true, normal: f.kind === "flex" ? f.start : f.kind, learned, pos: [pin] };
     if (f.kind !== "flex") return { id: f.id, name: f.name, dur, anchor: f.kind, learned };
@@ -9167,14 +9153,14 @@ function rtDemand(iso, plan, sim) {
   let grMinLeft = 0;
   if (modOn("graca")) { const pl = grTodayPlan(iso), needT = pl.reduce((a, r) => a + Math.max(1, r.times || 1), 0), doneT = isT ? pl.reduce((a, r) => a + Math.min(Math.max(1, r.times || 1), grRec(iso, r.id).count || 0), 0) : 0; grMinLeft = Math.max(0, Math.max(1, Math.min(needT, Math.round(minsAt(iso).gracaN || 1))) - doneT); }
   if (modOn("graca")) grTodayPlan(iso).forEach(r => {
-    const need = Math.max(1, r.times || 1), did = isT ? Math.min(need, grRec(iso, r.id).count || 0) : 0, dur = Math.max(5, Math.round(r.limit || 15));
+    const need = Math.max(1, r.times || 1), did = isT ? Math.min(need, grRec(iso, r.id).count || 0) : 0, dur = grDurMin(r); // aprende com o cronômetro
     for (let k = did; k < need; k++) {
       let win, fromEnd = false;
       if (need === 1 || k === 0) win = [d.wake, d.wake + 180];
       else if (k === need - 1) { win = [d.sleep - 180, d.sleep]; fromEnd = true; }
       else { const mid = d.wake + (d.sleep - d.wake) * k / (need - 1); win = [mid - 90, mid + 90]; }
       const bey = grMinLeft <= 0, n0 = items.length;
-      add({ key: "gr-" + r.id + "-" + k, mod: "graca", rid: r.id, running: run.graca === r.id && k === did, title: r.name + (need > 1 ? " (" + (k + 1) + "ª vez)" : ""), sub: r.limit ? r.limit + " min" : "", dur, win, fromEnd, rank: 0, beyond: bey, go: () => { enterGraca("gr-hoje"); rtFocus("gr-" + r.id); } });
+      add({ key: "gr-" + r.id + "-" + k, mod: "graca", rid: r.id, running: run.graca === r.id && k === did, title: r.name + (need > 1 ? " (" + (k + 1) + "ª vez)" : ""), sub: grLearned(r) ? grDurTxt(r) : r.limit ? r.limit + " min" : "", dur, win, fromEnd, rank: 0, beyond: bey, go: () => { enterGraca("gr-hoje"); rtFocus("gr-" + r.id); } });
       if (!bey && items.length > n0) grMinLeft--;
     }
     if (did) done.push(r.name + (need > 1 ? " " + did + "/" + need : ""));
@@ -9187,7 +9173,7 @@ function rtDemand(iso, plan, sim) {
   const pg = pp("pen-graca");
   if (pg && modOn("graca")) {
     const r0 = grTodayPlan(iso)[0] || grData().rituals[0];
-    if (r0) add({ key: "pen-graca", mod: "graca", rid: r0.id, running: run.graca === r0.id && !(grLeft[r0.id] > 0), title: "Penalidade: " + r0.name + " (1 a mais)", sub: pg.txt, dur: Math.max(5, Math.round(r0.limit || 15)), win: [d.wake, d.sleep], rank: 1.5, pen: true, go: () => { enterGraca("gr-hoje"); rtFocus("gr-" + r0.id); } });
+    if (r0) add({ key: "pen-graca", mod: "graca", rid: r0.id, running: run.graca === r0.id && !(grLeft[r0.id] > 0), title: "Penalidade: " + r0.name + " (1 a mais)", sub: pg.txt, dur: grDurMin(r0), win: [d.wake, d.sleep], rank: 1.5, pen: true, go: () => { enterGraca("gr-hoje"); rtFocus("gr-" + r0.id); } });
   } else if (pDone("pen-graca")) penDone("pen-graca", "graca", "Penalidade: +1 ritual");
   const wo = rtWorkout(iso), tw = rtTreinoWin(d);
   if (wo) {
@@ -9584,19 +9570,45 @@ function fxConclude(f, on) {
   if (on) { st.add(k); if (r.ftimer && r.ftimer.fid === f.id) fxStop(true); if (r.fpause) delete r.fpause[f.id]; } else st.delete(k);
   r.done[iso] = [...st]; saveRotina(); pushLastSig = ""; rtRefresh(on ? null : "rt-fx-" + f.id + "-start");
 }
-// duração real: mediana do tempo por dia nas últimas 10 vezes (a partir de 5 dias com registro)
-let fxLearnCache = { sig: "", m: {} };
-function fxLearned(fid) {
-  const S = actSessions(), sig = S.length + ":" + (S.length ? S[S.length - 1].id : "");
-  if (fxLearnCache.sig !== sig) fxLearnCache = { sig, m: {} };
-  if (fid in fxLearnCache.m) return fxLearnCache.m[fid];
-  return fxLearnCache.m[fid] = fxLearnedCalc(fid);
+/* Tempo previsto que aprende com o real (cronômetro). Começa no tempo que você definiu e, a cada vez registrada, pesa mais
+   o tempo real: 1 vez = 20% real, 2 = 40%… a partir de 5 vezes vale só o real (mediana das últimas 10, que ignora um dia
+   fora da curva). Com menos de 3 vezes, um valor muito fora (cronômetro esquecido) fica limitado a 1/3–3× do definido. */
+function learnDur(cfgMin, vals) {
+  let v = (vals || []).filter(x => x > 0).slice(-10); if (!v.length) return null;
+  if (v.length < 3) v = v.map(x => Math.min(cfgMin * 3, Math.max(cfgMin / 3, x)));
+  const md = median(v), w = Math.min(1, v.length / 5), est = w * md + (1 - w) * cfgMin;
+  return { min: Math.max(5, Math.round(est / 5) * 5), n: v.length, real: md, full: v.length >= 5 };
 }
-function fxLearnedCalc(fid) {
+// compromisso: tempo por dia nas sessões do cronômetro
+let fxLearnCache = { sig: "", m: {} };
+function fxLearned(fid, cfgMin) {
+  const S = actSessions(), sig = S.length + ":" + (S.length ? S[S.length - 1].id : ""), key = fid + ":" + cfgMin;
+  if (fxLearnCache.sig !== sig) fxLearnCache = { sig, m: {} };
+  if (key in fxLearnCache.m) return fxLearnCache.m[key];
+  return fxLearnCache.m[key] = fxLearnedCalc(fid, cfgMin);
+}
+function fxLearnedCalc(fid, cfgMin) {
   const by = {}; actSessions().forEach(x => { if (x.k !== "fx:" + fid) return; const d = dayOfTs(x.a); by[d] = (by[d] || 0) + (x.b - x.a); });
-  const v = Object.keys(by).sort().slice(-10).map(d => by[d] / 60000); if (v.length < 5) return null;
-  v.sort((a, b) => a - b); const md = v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2;
-  return { min: Math.max(5, Math.round(md / 5) * 5), n: v.length };
+  return learnDur(cfgMin, Object.keys(by).sort().map(d => by[d] / 60000));
+}
+const fxCfgDur = f => Math.max(5, Math.round(Number(f.dur) || 30));
+// ritual: tempo de cada vez concluída com o cronômetro (rec.occ); dias antigos sem isso usam tempo do dia ÷ vezes
+function grLearnVals(r) {
+  const days = grData().days || {}, v = [];
+  Object.keys(days).sort().forEach(d => {
+    const rec = days[d] && days[d][r.id]; if (!rec) return;
+    if (Array.isArray(rec.occ) && rec.occ.length) rec.occ.forEach(x => v.push(x / 60));
+    else if (rec.sec > 0 && rec.count > 0) v.push(rec.sec / rec.count / 60);
+  });
+  return v;
+}
+function grCfgDur(r) { return Math.max(5, Math.round(r.limit || 15)); }
+function grLearned(r) { return learnDur(grCfgDur(r), grLearnVals(r)); }
+function grDurMin(r) { const l = grLearned(r); return l ? l.min : grCfgDur(r); }
+function grDurTxt(r) {
+  const l = grLearned(r);
+  if (l) return "leva uns " + l.min + " min" + (l.full ? " (seu tempo real)" : " (aprendendo: " + l.n + " de 5 vezes)");
+  return r.limit ? "previsto " + r.limit + " min" : "sem tempo previsto";
 }
 function updateFxLive() {
   const t = fxRun(); if (!t) { fxLast = null; return; }
@@ -9660,7 +9672,7 @@ function rtConclude(it, on) {
   const r = ensureRotina(), iso = todayISO(), run = rtRunning();
   if (on && it.mod === "graca") {
     if (graca && graca.timer && graca.timer.rid === it.rid) grStop(true);
-    else { const w = grRecW(iso, it.rid); w.count = (w.count || 0) + 1; w.cur = 0; saveGraca(); }
+    else { const w = grRecW(iso, it.rid); grOccPush(w, w.cur || 0); w.count = (w.count || 0) + 1; w.cur = 0; saveGraca(); }
   } else if (it.key === "pen-forca") penSetForca(on);
   else {
     if (on) {
@@ -9802,9 +9814,9 @@ function renderRtPadroes(main) {
     const s5 = sec("pd-fx", "Compromissos: planejado × real"), ul = el("ul", "inv-rows");
     fx.forEach(f => {
       const by = {}; actSessions().forEach(x => { if (x.k === "fx:" + f.id) { const d = dayOfTs(x.a); by[d] = (by[d] || 0) + (x.b - x.a) / 60000; } });
-      const v = Object.values(by), lf = fxLearned(f.id), li = el("li");
-      li.append(el("span", null, f.name || "Compromisso"), el("span", "muted", "planejado " + rtDur(Math.round(Number(f.dur) || 30))),
-        el("b", null, v.length ? "real " + rtDur(Math.round(median(v))) + (lf ? " · a Rotina já usa" : " · " + v.length + " de 5 dias para a Rotina usar") : "sem registro ainda"));
+      const v = Object.values(by), lf = fxLearned(f.id, fxCfgDur(f)), li = el("li");
+      li.append(el("span", null, f.name || "Compromisso"), el("span", "muted", "planejado " + rtDur(fxCfgDur(f))),
+        el("b", null, v.length ? "real " + rtDur(Math.round(median(v))) + " · a Rotina usa " + rtDur(lf.min) + (lf.full ? "" : " (" + lf.n + " de 5 vezes para valer só o real)") : "sem registro ainda (use o cronômetro)"));
       ul.appendChild(li);
     });
     s5.appendChild(ul);
@@ -10071,7 +10083,7 @@ function rtTodayNodes(R, nowMin) {
       const f = r.f, frun = !!(fxRun() && fxRun().fid === f.id), fsec = fxSecToday(f.id);
       const nm = f.normal === "wake" ? "ao acordar" : f.normal === "sleep" ? "antes de dormir" : f.normal;
       let fs = f.pinned ? "Horário escolhido para hoje" + (nm ? " (o normal é " + nm + ")" : "") : f.flex === "flex" ? (f.a !== f.ideal ? "Remanejado: o ideal era " + minToHM(f.ideal) : "Horário flexível") : f.flex === "wake" ? "Ao acordar" : f.flex === "sleep" ? "Antes de dormir" : "Compromisso fixo";
-      if (f.learned) fs += " · " + rtDur(f.b - f.a) + " pelo tempo que você costuma levar (era " + rtDur(f.learned.from) + ")";
+      if (f.learned) fs += " · " + rtDur(f.b - f.a) + (f.learned.full ? " pelo tempo que você costuma levar" : " ajustando pelo seu tempo real (" + f.learned.n + " de 5 vezes)") + " (definido: " + rtDur(f.learned.from) + ")";
       if (r.past) fs += " · passou do horário";
       if (frun) { li.className = "rt-row fx run"; time.firstChild.textContent = "Agora"; } else { li.classList.add("fx"); if (r.past) li.classList.add("past"); }
       li.id = "rt-fx-" + f.id;
@@ -10558,7 +10570,7 @@ function cronItems() {
   // compromisso: com ciclo, mostra a próxima troca (intervalo ou volta)
   { const t = fxRun(); if (t) { const c = fxCycle(t), ph = c && !fxShort(c) ? fxPhase(t, c) : null; add("rotina", "Compromisso · " + (t.name || "compromisso"), t, ph && !ph.done ? ph.at : 0, "rot-hoje", { noPush: true, endWord: ph ? (ph.inBrk ? "volta às" : ph.last ? "termina às" : ph.seq && ph.next && !ph.next.b ? "próxima etapa às" : "intervalo às") : "" }); } }
   if (stamina && stamina.timer) { const t = stamina.timer, p = practice(t.pid), c = stCap(t); add("estamina", (p.kind === "cardio" ? "Cardio · " : "Foco · ") + p.name, t, isFinite(c) ? t.startedAt + c * 1000 : 0, "est-hoje", { endWord: "sessão completa às", cont: true }); }
-  if (graca && graca.timer) { const t = graca.timer, r = ritual(t.rid), c = grCap(t); add("graca", r ? r.name : "Ritual", t, isFinite(c) ? t.startedAt + c * 1000 : 0, "gr-hoje", { endWord: "tempo completo às", cont: true }); }
+  if (graca && graca.timer) { const t = graca.timer, r = ritual(t.rid); add("graca", r ? r.name : "Ritual", t, 0, "gr-hoje"); } // cronômetro: sem hora de terminar
   if (mis && mis.timer) { const t = mis.timer, x = t.tid !== MS_GERAL ? msTask(t.tid) : null; add("missoes", x ? "Missão · " + x.title : "Trabalho geral", t, 0, "ms-hoje"); }
   return out;
 }
@@ -10588,8 +10600,8 @@ function cronStopAt(mod, at, start) {
   if (mod === "estamina") { const t = stamina && stamina.timer; if (!same(t)) return false; stCommit(t, Math.max(t.startedAt, at)); stamina.timer = null; stWakeOff(); saveStamina(); return true; }
   if (mod === "graca") {
     const t = graca && graca.timer; if (!same(t)) return false;
-    const cap = grCap(t), run = Math.floor(Math.max(0, (at - t.startedAt) / 1000)), rec = grRecW(t.day, t.rid);
-    rec.sec += run; if (isFinite(cap) && run >= Math.floor(cap)) { rec.count = (rec.count || 0) + 1; rec.cur = 0; } else rec.cur = (t.startCur || 0) + run;
+    const run = Math.floor(Math.max(0, (at - t.startedAt) / 1000)), rec = grRecW(t.day, t.rid);
+    rec.sec += run; rec.cur = (t.startCur || 0) + run; // parado de fora: fica pausado
     graca.timer = null; stWakeOff(); saveGraca(); return true;
   }
   if (mod === "rotina") {
@@ -10897,7 +10909,7 @@ function mergeKey(k, a, b) {
     if (!Array.isArray(L.rituals)) return b; if (!Array.isArray(R.rituals)) return a;
     const out = Object.assign({}, L, R, { rituals: R.rituals.slice(), days: Object.assign({}, R.days) });
     L.rituals.forEach(x => { if (!out.rituals.some(y => y.id === x.id)) out.rituals.push(x); });
-    Object.keys(L.days || {}).forEach(d => { const day = Object.assign({}, out.days[d]); Object.keys(L.days[d] || {}).forEach(id => { const l = L.days[d][id], r = day[id]; if (!r) day[id] = l; else day[id] = { sec: Math.max(r.sec || 0, l.sec || 0), count: Math.max(r.count || 0, l.count || 0), cur: r.cur || 0 }; }); out.days[d] = day; });
+    Object.keys(L.days || {}).forEach(d => { const day = Object.assign({}, out.days[d]); Object.keys(L.days[d] || {}).forEach(id => { const l = L.days[d][id], r = day[id]; if (!r) day[id] = l; else day[id] = Object.assign({ sec: Math.max(r.sec || 0, l.sec || 0), count: Math.max(r.count || 0, l.count || 0), cur: r.cur || 0 }, (r.occ || l.occ) ? { occ: (r.occ || []).length >= (l.occ || []).length ? r.occ : l.occ } : {}); }); out.days[d] = day; });
     out.timer = R.timer || L.timer || null;
     return JSON.stringify(out);
   }

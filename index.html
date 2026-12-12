@@ -2655,12 +2655,6 @@ function mergeGoalLog(a, b) {
   const by = {}; (a || []).concat(b || []).forEach(e => { if (e && e.d && (!by[e.d] || (e.t || 0) > (by[e.d].t || 0))) by[e.d] = e; });
   return Object.keys(by).sort().map(d => by[d]);
 }
-/* Corrigir uma meta antiga: a meta "old" passa a valer em todos os dias até "until"; do dia seguinte em diante fica o que já
-   valia. Para quando a meta mudou sem guardar a anterior (antes da versão 195, pelo campo de Matérias). */
-function goalFixPast(owner, cur, until, old) {
-  const log = Array.isArray(owner.goalLog) ? owner.goalLog.slice() : [], next = addDaysISO(until, 1), after = goalAt(log, next, cur), now = Date.now();
-  owner.goalLog = [{ d: "0000-00-00", v: Object.assign({}, cur, old), t: now }, { d: next, v: after, t: now + 1 }].concat(log.filter(e => e.d > next));
-}
 function intelGoalsAt(iso) { return goalAt(intel && intel.goalLog, iso, (intel && intel.goals) || { week: 2, weekend: 4 }); }
 function goalSec(iso) { const g = intelGoalsAt(iso); return Math.round((isWeekend(iso) ? g.weekend : g.week) * 3600); }
 function setIntelGoals(patch) { if (!intel) return; intel.goals = goalLogPush(intel, { week: intel.goals.week, weekend: intel.goals.weekend }, patch); saveIntel(); }
@@ -7603,38 +7597,6 @@ function renderHome() {
   main.appendChild(grid);
 }
 
-// histórico da meta de estudo + corrigir uma meta antiga
-const metaUI = { histOpen: false, msg: "" };
-function intelGoalHist() {
-  const det = el("details", "meta-hist"); det.id = "meta-int-hist"; if (metaUI.histOpen) det.open = true;
-  det.addEventListener("toggle", () => { metaUI.histOpen = det.open; });
-  det.appendChild(el("summary", null, "Histórico e meta antiga"));
-  const log = Array.isArray(intel.goalLog) && intel.goalLog.length ? intel.goalLog : [{ d: "0000-00-00", v: { week: intel.goals.week, weekend: intel.goals.weekend } }];
-  const ul = el("ul", "hex-rows");
-  log.forEach((e, i) => {
-    const nx = log[i + 1], from = e.d === "0000-00-00" ? "Desde o começo" : "De " + fmtDate(e.d).slice(0, 5), to = nx ? " até " + fmtDate(addDaysISO(nx.d, -1)).slice(0, 5) : " em diante";
-    const li = el("li", "hex-row"); li.append(el("span", "hex-row-n", from + to), el("span", "hex-row-l you", fmtNum(e.v.week) + "h por dia útil · " + fmtNum(e.v.weekend) + "h no fim de semana")); ul.appendChild(li);
-  });
-  det.appendChild(ul);
-  det.appendChild(el("p", "note muted", "Se você mudou a meta antes desta versão, o app não guardou a meta anterior e recalculou os dias passados com a nova. Informe a meta que valia e até quando: XP, penalidades e relatórios desses dias voltam a usar ela."));
-  const g = el("div", "inputs three");
-  const fld = (id, label, val, type) => { const f = el("div", "field"), l = el("label", null, label), i = el("input"); l.htmlFor = id; i.id = id; if (type) i.type = type; else i.inputMode = "decimal"; i.value = val; f.append(l, i); g.appendChild(f); return i; };
-  const y = addDaysISO(todayISO(), -1), ia = fld("meta-old-ate", "Valia até", y, "date"); ia.max = y;
-  const iw = fld("meta-old-wk", "Dia útil (h)", ""), ie = fld("meta-old-we", "Fim de semana (h)", "");
-  iw.placeholder = "Ex.: 2"; ie.placeholder = "Ex.: 4";
-  det.appendChild(g);
-  const msg = el("p", "note"); msg.setAttribute("aria-live", "polite"); if (metaUI.msg) flashAuto(msg, metaUI.msg);
-  const b = el("button", "btn", "Salvar meta antiga"); b.type = "button"; b.id = "meta-old-save";
-  b.addEventListener("click", () => {
-    const wk = parseNum(iw.value), we = parseNum(ie.value), ate = ia.value;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(ate) || ate >= todayISO()) { flash(msg, "Escolha um dia antes de hoje em \"Valia até\".", "err"); return; }
-    if (!(wk >= 0 && wk <= 14) || !(we >= 0 && we <= 14) || iw.value.trim() === "" || ie.value.trim() === "") { flash(msg, "Coloque as horas de dia útil e de fim de semana (de 0 a 14).", "err"); return; }
-    goalFixPast(intel, { week: intel.goals.week, weekend: intel.goals.weekend }, ate, { week: wk, weekend: we }); saveIntel();
-    metaUI.msg = "Salvo: até " + fmtDate(ate).slice(0, 5) + " vale " + fmtNum(wk) + "h por dia útil e " + fmtNum(we) + "h no fim de semana."; renderHome();
-  });
-  const bb = el("div", "btns"); bb.appendChild(b); det.append(bb, msg);
-  return det;
-}
 /* Metas: todos os mínimos do dia num lugar só. Mudar vale a partir de hoje (os dias anteriores seguem com a meta da época). */
 function renderMetas(main) {
   head2(main, "Metas", "Os mínimos de cada dia. Mudar uma meta vale a partir de hoje: os dias anteriores continuam com a meta que valia na época, no XP, nas penalidades e nos relatórios.");
@@ -7656,7 +7618,7 @@ function renderMetas(main) {
   if (modOn("inteligencia")) {
     const s = sec("inteligencia", "Estudo", "Horas de estudo por dia. Em dia sem meta, a Rotina não marca estudo.");
     if (!intel) { s.appendChild(el("p", "note", "A Inteligência ainda não foi configurada.")); link(s, "meta-int-go", "Configurar a Inteligência", () => enterIntel("estudo")); }
-    else { const g = el("div", "inputs two"); g.append(num(s, "meta-int-wk", "Dia útil", intel.goals.week, "h", 0, 14, 0.25, v => setIntelGoals({ week: v })), num(s, "meta-int-we", "Fim de semana", intel.goals.weekend, "h", 0, 14, 0.25, v => setIntelGoals({ weekend: v }))); s.appendChild(g); s.appendChild(intelGoalHist()); }
+    else { const g = el("div", "inputs two"); g.append(num(s, "meta-int-wk", "Dia útil", intel.goals.week, "h", 0, 14, 0.25, v => setIntelGoals({ week: v })), num(s, "meta-int-we", "Fim de semana", intel.goals.weekend, "h", 0, 14, 0.25, v => setIntelGoals({ weekend: v }))); s.appendChild(g); }
     main.appendChild(s);
   }
   if (modOn("missoes")) {

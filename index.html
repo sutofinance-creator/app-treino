@@ -80,6 +80,13 @@ main { max-width: 720px; margin: 0 auto; padding: 16px 16px calc(48px + env(safe
 .datebar input { font: 500 16px var(--font-body); color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); padding: 6px 8px; color-scheme: dark; }
 .datebar .hint { font-size: 13px; color: var(--muted); }
 .card { padding: 16px 14px 14px; display: grid; gap: 10px; }
+/* exercício completo: carga, séries e reps preenchidos e séries ≥ as do plano */
+.card.ex-ok { border-color: rgba(60, 240, 165, .85); background: linear-gradient(rgba(60, 240, 165, .16), rgba(60, 240, 165, .16)), var(--surface); }
+.card.ex-ok::before { background: linear-gradient(90deg, var(--good), transparent); }
+.card.ex-ok .num { color: var(--good); }
+.fc-timer { padding: 12px 14px; display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: center; }
+.fc-timer .timer { font-size: 26px; }
+.fc-timer .note { grid-column: 1 / -1; margin: 0; }
 .card-top { display: grid; grid-template-columns: 34px 1fr; gap: 10px; align-items: start; }
 .num { font-family: var(--font-display); font-weight: 700; font-size: 24px; color: var(--accent); line-height: 1.05; font-variant-numeric: tabular-nums; text-shadow: 0 0 10px rgba(166, 107, 255, .6); }
 .ex-name { font-weight: 600; margin: 0; }
@@ -1071,6 +1078,7 @@ function renderMain() {
   const hint = document.createElement("span"); hint.className = "hint";
   hint.textContent = state.date === todayISO() ? "Hoje" : "Editando um treino de outro dia";
   bar.append(lab, di, hint); main.appendChild(bar);
+  if (state.date === todayISO() && state.canWrite) main.appendChild(fcBox(w));
 
   w.ex.forEach((ex, i) => main.appendChild(buildCard(ex, i + 1)));
 }
@@ -1150,8 +1158,12 @@ function fillLoad(card, ex) {
   box.appendChild(g);
 }
 
+// séries do plano ("3" ou "3–4": vale o primeiro número)
+function exPlanSets(ex) { const m = String(ex.sets ?? "").match(/\d+/); return m ? parseInt(m[0], 10) : 0; }
+function exFull(ex, e) { return !!(e && e.kg != null && e.reps != null && e.sets != null && e.sets >= exPlanSets(ex)); }
 function fillCard(card, ex) {
   const cur = state.logs[state.date] && state.logs[state.date].e && state.logs[state.date].e[ex.id];
+  card.classList.toggle("ex-ok", exFull(ex, cur));
   card.querySelectorAll("input[data-field]").forEach(inp => {
     inp.disabled = !state.canWrite;
     if (document.activeElement === inp) return;
@@ -1198,6 +1210,7 @@ function onEdit(ex, field, raw) {
   const e = Object.assign({ kg: null, sets: null, reps: null }, doc.e[ex.id]);
   e[field] = parseNum(raw);
   if (e.kg == null && e.reps == null && e.sets == null) delete doc.e[ex.id]; else doc.e[ex.id] = e;
+  { const c = document.getElementById("card-" + ex.id); if (c) c.classList.toggle("ex-ok", exFull(ex, e)); }
   if (Object.keys(doc.e).length) state.logs[date] = doc; else delete state.logs[date];
   setStatus("Salvando…");
   clearTimeout(saveTimer);
@@ -4267,7 +4280,34 @@ function msResumeWork() { if (mis && mis.work && !mis.timer) mis.timer = { tid: 
    Missões pausa o expediente inteiro; para voltar, inicie o trabalho de novo.
    Dentro de Missões continua como antes: o relógio do Trabalho é o total do dia (todas as missões + o tempo fora delas) e não
    para quando uma missão começa. Por dentro, o tempo da missão rodando fica com ela e o resto em _geral (a parte fora das missões). */
+/* Cronômetro do treino (Força): conta o tempo da academia, do começo ao fim do treino. Cada trecho vira uma sessão
+   "fc:<treino>" no registro de atividades, e a Rotina aprende quanto cada treino leva (learnDur). O que está rodando fica
+   em rotina.wtimer (sincroniza). Um cronômetro por vez: iniciar o treino para os outros. */
+function fcTimer() { return (typeof rotina !== "undefined" && rotina && rotina.wtimer) || null; }
+function fcStart(w) { cronAsk(); stSoundInit(); timersStopExcept("forca"); const r = ensureRotina(); if (r.wtimer) fcStop(true); r.wtimer = { wid: w ? w.id : "extra", name: w ? w.name : "Treino", startedAt: Date.now() }; saveRotina(); pushLastSig = ""; }
+function fcStop(silent, at) { const r = ensureRotina(), t = r.wtimer; if (!t) return; actLog("forca", "fc:" + t.wid, t.name, t.startedAt, Math.max(t.startedAt, Math.min(Date.now(), at || Date.now()))); r.wtimer = null; if (!silent) saveRotina(); }
+function fcDaySec(iso, wid) {
+  let s = 0; actSessions().forEach(x => { if ((wid ? x.k === "fc:" + wid : String(x.k).startsWith("fc:")) && dayOfTs(x.a) === iso) s += (x.b - x.a) / 1000; });
+  const t = fcTimer(); if (t && (!wid || t.wid === wid) && dayOfTs(t.startedAt) === iso) s += Math.max(0, (Date.now() - t.startedAt) / 1000);
+  return Math.floor(s);
+}
+function fcLearned(wid, cfgMin) { const by = {}; actSessions().forEach(x => { if (x.k !== "fc:" + wid) return; const d = dayOfTs(x.a); by[d] = (by[d] || 0) + (x.b - x.a); }); return learnDur(cfgMin, Object.keys(by).sort().map(d => by[d] / 60000)); }
+function fcBox(w) {
+  const t = fcTimer(), run = !!(t && t.wid === w.id), today = todayISO(), sec = fcDaySec(today, w.id), box = el("div", "panel fc-timer"); box.id = "fc-box";
+  const tm = el("span", "timer", fmtHMS(sec)); tm.id = "fc-time"; if (run) tm.dataset.live = "fc-time";
+  const b = el("button", run ? "btn stop" : "btn", run ? "Pausar" : sec > 0 ? "▶ Continuar" : "▶ Iniciar treino"); b.type = "button"; b.id = "fc-go";
+  b.addEventListener("click", () => { if (fcTimer() && fcTimer().wid === w.id) fcStop(); else fcStart(w); renderMain(); pushSync(false); const f = document.getElementById("fc-go"); if (f) f.focus({ preventScroll: true }); });
+  const est = rtWorkoutEst(w), l = fcLearned(w.id, est);
+  box.append(tm, b, el("p", "note muted", (run ? "Cronômetro do treino rodando. Pause quando terminar. " : "Cronômetro do treino: deixe rodando do começo ao fim. ") + "A Rotina reserva " + (l ? l.min : est) + " min para este treino" + (l ? (l.full ? " (seu tempo real)." : " (aprendendo: " + l.n + " de 5 vezes).") : " (estimativa pelas séries).")));
+  return box;
+}
+setInterval(() => {
+  const t = fcTimer(); if (!t) return; const today = todayISO();
+  document.querySelectorAll('[data-live="fc-time"]').forEach(n => { n.textContent = fmtHMS(fcDaySec(today, t.wid)); });
+  document.querySelectorAll('[data-live="fc-running"]').forEach(n => { n.textContent = "▶ " + t.name + " " + fmtHMS(fcDaySec(today, t.wid)); });
+}, 1000);
 function timersStopExcept(mod) {
+  if (mod !== "forca" && fcTimer()) fcStop();
   if (mod !== "inteligencia" && intel && intel.timer) stopTimer();
   if (mod !== "estamina" && stamina && stamina.timer) stStop();
   if (mod !== "graca" && graca && graca.timer) grStop(false);
@@ -9095,9 +9135,11 @@ function rtWorkout(iso) {
   if (!modOn("forca") || !profileId || !strengthDay(iso)) return null;
   const w = dayWorkout(iso, true);
   if (!w && PLAN.length) return null;
-  const sets = w ? w.ex.reduce((s, x) => s + (parseInt(x.sets, 10) || 3), 0) : 0;
-  return { w, name: w ? w.name : "Treino extra", dur: w ? Math.max(30, Math.round((sets * 2.5 + 10) / 5) * 5) : 60 };
+  // tempo do treino: começa pela estimativa das séries e aprende com o cronômetro do treino
+  const est = w ? rtWorkoutEst(w) : 60, l = w ? fcLearned(w.id, est) : null;
+  return { w, name: w ? w.name : "Treino extra", dur: l ? l.min : est, learned: l };
 }
+function rtWorkoutEst(w) { const sets = w.ex.reduce((s, x) => s + (parseInt(x.sets, 10) || 3), 0); return Math.max(30, Math.round((sets * 2.5 + 10) / 5) * 5); }
 
 // Missões da semana: planejadas primeiro; o resto por prazo (o que vence antes vai antes) e prioridade, até encher as horas de trabalho de cada dia
 /* Missões na Rotina: cada uma entra só no dia que você marcou para ela. Nada é adiantado nem espalhado pelos dias.
@@ -9194,7 +9236,7 @@ function rtDemand(iso, plan, sim) {
     const fdur = Math.max(10, dur); let fmin, fbey = false;
     if (wo.w && wo.w.optional) fbey = true;
     else if (wo.w) { const remEx = exTot - exDone, needEx = Math.max(0, Math.ceil(forcaOk(iso) * exTot - 1e-9) - exDone); if (remEx > 0 && needEx > 0 && needEx < remEx) { const m = Math.max(10, Math.round(fdur * needEx / remEx / 5) * 5); if (m < fdur) fmin = m; } }
-    if (dur > 0) add({ key: "forca", mod: "forca", title: "Treino: " + wo.name, sub: wo.w ? wo.w.focus : "", dur: fdur, minDur: fmin, beyond: fbey, win: tw, rank: 1, go: () => {
+    if (dur > 0) add({ key: "forca", mod: "forca", running: !!run.forca, title: "Treino: " + wo.name, sub: (wo.w ? wo.w.focus : "") + (wo.learned ? (wo.w && wo.w.focus ? " · " : "") + "leva uns " + wo.dur + " min" + (wo.learned.full ? " (seu tempo real)" : " (aprendendo: " + wo.learned.n + " de 5 vezes)") : ""), dur: fdur, minDur: fmin, beyond: fbey, win: tw, rank: 1, go: () => {
       // abre o treino do dia já no próximo exercício que falta
       enterForca(wo.w ? wo.w.id : undefined); if (!wo.w) return;
       const rec = (state.logs[todayISO()] && state.logs[todayISO()].e) || {}, nx = wo.w.ex.find(x => !exerciseDone(rec[x.id]));
@@ -9643,9 +9685,10 @@ function rtRunning() {
   const st = stamina && stamina.timer; if (st) o[practice(st.pid).kind] = st.pid;
   if (graca && graca.timer) o.graca = graca.timer.rid;
   if (mis && mis.timer) o.trabalho = mis.timer.tid;
+  if (fcTimer()) o.forca = fcTimer().wid;
   return o;
 }
-function rtCanStart(it) { return ["graca", "estamina", "missoes", "inteligencia"].includes(it.mod); }
+function rtCanStart(it) { return ["graca", "estamina", "missoes", "inteligencia"].includes(it.mod) || it.key === "forca"; }
 function rtStudyOpts(it, b) {
   if (b && b.subj) return [b.subj];
   if (it.subjects && it.subjects.length) return it.subjects;
@@ -9665,6 +9708,7 @@ function rtStart(it, b, sid) {
   else if (it.key === "foco") { const pid = stUI.foco || "med"; stUI.foco = pid; stStart(pid); }
   else if (it.mod === "graca") grStart(it.rid);
   else if (it.key === "trabalho" || it.key === "pen-work") msWorkStart(); // sempre o trabalho geral; a missão específica se inicia nas Missões
+  else if (it.key === "forca") { const wo = rtWorkout(todayISO()); fcStart(wo && wo.w); }
   rtRefresh("rt-stop-" + it.key);
 }
 // Concluir: Graça conta uma vez (como "Marcar feito"); nos outros, para o cronômetro (se estiver rodando) e tira a tarefa de hoje
@@ -9679,6 +9723,7 @@ function rtConclude(it, on) {
       if (it.mod === "inteligencia" && run.estudo) stopTimer();
       else if ((it.key === "cardio" && run.cardio) || (it.key === "foco" && run.foco)) stStop();
       else if (it.key === "trabalho" && mis && (mis.timer || mis.work)) msWorkPause();
+      else if (it.key === "forca" && fcTimer()) fcStop();
     }
     const s = new Set(r.done[iso] || []); if (on) s.add(it.key); else s.delete(it.key); r.done[iso] = [...s]; saveRotina();
   }
@@ -9691,6 +9736,7 @@ function rtStop(it, finish) {
   else if (it.mod === "estamina") stStop();
   else if (it.mod === "graca") grStop(!!finish);
   else if (it.key === "trabalho") msWorkPause();
+  else if (it.key === "forca") fcStop();
   rtRefresh("rt-start-" + it.key);
 }
 // texto ao vivo do que está rodando (os módulos atualizam pelo data-live)
@@ -9699,6 +9745,7 @@ function rtLive(mod) {
   if (mod === "inteligencia") { const t = intel.timer, x = intel.subjects.find(v => v.id === t.sid); n.dataset.live = "running"; n.textContent = "▶ " + (x ? x.name : "") + " " + fmtHMS(subjSec(today, t.sid)); }
   else if (mod === "estamina") { const t = stamina.timer; n.dataset.live = "st-running"; n.textContent = "▶ " + practice(t.pid).name + " " + fmtHMS(stSec(today, t.pid)); }
   else if (mod === "graca") { const t = graca.timer, r = ritual(t.rid); n.dataset.live = "gr-running"; n.textContent = "▶ " + (r ? r.name : "") + " " + fmtHMS(grSec(today, t.rid)); }
+  else if (mod === "forca") { const t = fcTimer(); n.dataset.live = "fc-running"; n.textContent = "▶ " + (t ? t.name : "Treino") + " " + fmtHMS(t ? fcDaySec(today, t.wid) : 0); }
   else { const t = mis.timer, x = t.tid !== MS_GERAL ? msTask(t.tid) : null; n.dataset.live = "ms-running"; n.textContent = "▶ " + (x ? x.title : "Trabalho") + " · " + fmtHMS(msDaySec(today)); }
   return n;
 }
@@ -10572,6 +10619,7 @@ function cronItems() {
   if (stamina && stamina.timer) { const t = stamina.timer, p = practice(t.pid), c = stCap(t); add("estamina", (p.kind === "cardio" ? "Cardio · " : "Foco · ") + p.name, t, isFinite(c) ? t.startedAt + c * 1000 : 0, "est-hoje", { endWord: "sessão completa às", cont: true }); }
   if (graca && graca.timer) { const t = graca.timer, r = ritual(t.rid); add("graca", r ? r.name : "Ritual", t, 0, "gr-hoje"); } // cronômetro: sem hora de terminar
   if (mis && mis.timer) { const t = mis.timer, x = t.tid !== MS_GERAL ? msTask(t.tid) : null; add("missoes", x ? "Missão · " + x.title : "Trabalho geral", t, 0, "ms-hoje"); }
+  { const t = fcTimer(); if (t) add("forca", "Treino · " + t.name, t, 0, t.wid); }
   return out;
 }
 function cronReg() { return navigator.serviceWorker && navigator.serviceWorker.getRegistration ? navigator.serviceWorker.getRegistration() : Promise.resolve(null); }
@@ -10603,6 +10651,10 @@ function cronStopAt(mod, at, start) {
     const run = Math.floor(Math.max(0, (at - t.startedAt) / 1000)), rec = grRecW(t.day, t.rid);
     rec.sec += run; rec.cur = (t.startCur || 0) + run; // parado de fora: fica pausado
     graca.timer = null; stWakeOff(); saveGraca(); return true;
+  }
+  if (mod === "forca") {
+    const r = ensureRotina(), t = r.wtimer; if (!same(t)) return false;
+    actLog("forca", "fc:" + t.wid, t.name, t.startedAt, Math.max(t.startedAt, at)); r.wtimer = null; saveRotina(); return true;
   }
   if (mod === "rotina") {
     const r = ensureRotina(), t = r.ftimer; if (!same(t)) return false;

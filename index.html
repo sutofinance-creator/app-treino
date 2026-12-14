@@ -828,13 +828,20 @@ input[aria-invalid="true"] { border-color: var(--bad) !important; }
 .undo-box { border-color: var(--warn); }
 .xp-mods { list-style: none; margin: 14px 0 4px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
 .xp-mod { background: var(--surface-2); border: 1px solid var(--line); padding: 10px 12px; display: grid; gap: 6px; }
-.xp-mod.ok { border-color: rgba(60, 240, 165, .35); }
+/* cor do módulo: vermelho = penalidade pendente; amarelo = algo pendente; verde = tudo feito. Tocar entra no que falta. */
+.xp-mod.go { cursor: pointer; }
+.xp-mod.go:hover, .xp-mod.go:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.xp-mod.st-pen { border-color: var(--bad); background: linear-gradient(rgba(255, 92, 122, .12), rgba(255, 92, 122, .12)), var(--surface-2); }
+.xp-mod.st-pend { border-color: var(--warn); background: linear-gradient(rgba(255, 194, 75, .09), rgba(255, 194, 75, .09)), var(--surface-2); }
+.xp-mod.st-ok { border-color: var(--good); background: linear-gradient(rgba(60, 240, 165, .09), rgba(60, 240, 165, .09)), var(--surface-2); }
+.xp-mod-st { font: 700 11px var(--font-display); letter-spacing: .08em; text-transform: uppercase; }
+.xp-mod.st-pen .xp-mod-st { color: var(--bad); } .xp-mod.st-pend .xp-mod-st { color: var(--warn); } .xp-mod.st-ok .xp-mod-st { color: var(--good); }
 .xp-mod-h { display: flex; align-items: center; gap: 8px; }
 .xp-mod-h .rt-ico, .xp-mod-h svg { width: 18px; height: 18px; flex: none; }
 .xp-mod-n { font: 700 13px var(--font-display); letter-spacing: .06em; text-transform: uppercase; }
 .xp-mod-l { font: 700 13px var(--font-display); color: var(--accent); }
 .xp-mod-t { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
-.xp-mod.ok .xp-mod-t { color: var(--good); }
+.xp-mod.earn .xp-mod-t { color: var(--good); }
 .xp-mod-s { font-size: 12px; color: var(--muted); }
 .back-list { display: grid; gap: 6px; margin: 8px 0 12px; max-height: 360px; overflow: auto; }
 .back-row { display: flex; gap: 10px; align-items: center; font-size: 13px; padding: 6px 8px; background: var(--surface-2); border: 1px solid var(--line); cursor: pointer; }
@@ -7627,8 +7634,9 @@ function moduleStatus(m) {
   return { cls: "ok", text: "Sem pendências" };
 }
 
-// ordem das abas: Atributos (abre o app), Rotina, Módulos (a antiga Início; o id continua "inicio" para os links antigos) e Metas
-const HOME_TABS = [{ id: "atributos", label: "Atributos" }, { id: "rotina", label: "Rotina" }, { id: "inicio", label: "Módulos" }, { id: "metas", label: "Metas" }];
+// ordem das abas: Atributos (abre o app; tocar num módulo entra nele), Rotina e Metas. A antiga aba Módulos saiu: links
+// antigos para #inicio caem em Atributos.
+const HOME_TABS = [{ id: "atributos", label: "Atributos" }, { id: "rotina", label: "Rotina" }, { id: "metas", label: "Metas" }];
 const HOME_DEF = "atributos"; // aba em que o app abre (e para onde o logo leva quando já está na tela inicial)
 function renderHome() {
   state.view = "home"; document.body.dataset.view = "home";
@@ -7640,6 +7648,12 @@ function renderHome() {
   const main = document.getElementById("main"); main.innerHTML = "";
   if (state.htab === "atributos") {
     { const lb = rtLateBox(); if (lb) main.appendChild(lb); }
+    if (!loggedIn()) {
+      const bn = el("section", "guide login-cta");
+      bn.append(el("h3", null, "Leve seus dados para qualquer aparelho"), el("p", "note", "Entre na sua conta para salvar seus dados na nuvem e abrir tudo no celular ou no computador."));
+      const bb = el("div", "btns"); const b = el("button", "btn", "Entrar ou criar conta"); b.type = "button"; b.id = "cta-login"; b.addEventListener("click", () => enterConta()); bb.appendChild(b); bn.appendChild(bb);
+      main.appendChild(bn);
+    }
     if (!hexUI.edit) main.appendChild(xpCard());
     main.appendChild(hexCard());
     if (!hexUI.edit) main.appendChild(evoCard());
@@ -7647,20 +7661,6 @@ function renderHome() {
   }
   if (state.htab === "rotina") { main.appendChild(rtHomeSection()); return; }
   if (state.htab === "metas") { renderMetas(main); return; }
-  const now = todayDate();
-  const head = el("div", "wk-head");
-  head.append(el("h2", null, "Módulos"), el("p", null, WEEKDAYS[now.getDay()].replace(/^./, c => c.toUpperCase()) + ", " + now.getDate() + " de " + MONTHS[now.getMonth()] + ". Toque num módulo para entrar ou na seta para ver as pendências."));
-  main.appendChild(head);
-  { const lb = rtLateBox(); if (lb) main.appendChild(lb); }
-  if (!loggedIn()) {
-    const bn = el("section", "guide login-cta");
-    bn.append(el("h3", null, "Leve seus dados para qualquer aparelho"), el("p", "note", "Entre na sua conta para salvar seus dados na nuvem e abrir tudo no celular ou no computador."));
-    const bb = el("div", "btns"); const b = el("button", "btn", "Entrar ou criar conta"); b.type = "button"; b.id = "cta-login"; b.addEventListener("click", () => enterConta()); bb.appendChild(b); bn.appendChild(bb);
-    main.appendChild(bn);
-  }
-  const grid = el("div", "mods");
-  MODULES.filter(m => modOn(m.id)).forEach(m => grid.appendChild(buildModule(m)));
-  main.appendChild(grid);
 }
 
 /* Metas: todos os mínimos do dia num lugar só. Mudar vale a partir de hoje (os dias anteriores seguem com a meta da época). */
@@ -8886,7 +8886,14 @@ function penBox(P, idp) {
   s.appendChild(ul);
   return s;
 }
-// penalidades de hoje como pendências do módulo (cards da aba Módulos)
+// penalidades de hoje como pendências do módulo (entram primeiro no que falta do módulo)
+// estado do módulo nos Atributos: "pen" (penalidade pendente), "pend" (algo pendente), "ok" (tudo feito), "" (não configurado)
+function xpModState(id, P) {
+  if ((P || []).some(p => p.mod === id && !p.done)) return "pen";
+  const f = moduleTasks(id); if (f.setup) return "";
+  return f.tasks.some(t => !t.complete && !t.optional) ? "pend" : "ok";
+}
+function xpModGo(id) { const f = moduleTasks(id), t = (f.tasks || []).find(x => !x.complete && !x.optional); if (t && t.go) t.go(); else enterModule(id); }
 function penTasks(id) {
   return penToday().filter(p => p.mod === id).map(p => ({ id: "task-" + p.key, title: "Penalidade: " + p.title, label: p.done ? "Feito" : "Falta", sub: p.txt, pct: p.pct, complete: p.done,
     go: () => {
@@ -8940,12 +8947,18 @@ function xpCard() {
   const ul = el("ul", "xp-mods");
   const ups = [];
   X.mods.forEach(M => {
-    const m = M.today, li = el("li", "xp-mod" + (m && m.xp > 0 ? " ok" : m ? " off" : "")); li.id = "xp-mod-" + M.id;
+    const m = M.today, st = xpModState(M.id, P), li = el("li", "xp-mod go" + (m && m.xp > 0 ? " earn" : m ? " off" : "") + (st ? " st-" + st : "")); li.id = "xp-mod-" + M.id;
+    const stTxt = st === "pen" ? "Penalidade pendente" : st === "pend" ? "Algo pendente" : st === "ok" ? "Tudo feito" : "";
     const hd = el("div", "xp-mod-h");
     hd.append(rtIcon(M.id), el("span", "xp-mod-n", M.name), el("span", "xp-mod-l", "Nv " + M.lvl), el("span", "xp-mod-t", m ? (m.xp > 0 ? "+" + m.xp + " hoje" : "0 hoje") : ""));
     const bar = el("div", "goalbar"); const f = el("span"); f.style.width = Math.min(100, M.cur / M.need * 100) + "%"; bar.appendChild(f);
     bar.setAttribute("role", "img"); bar.setAttribute("aria-label", M.name + ": " + M.cur + " de " + M.need + " XP para o nível " + (M.lvl + 1));
     li.append(hd, bar, el("span", "xp-mod-s", M.cur.toLocaleString("pt-BR") + " / " + M.need.toLocaleString("pt-BR") + " XP" + (m ? " · " + xpModWhy(m) : "")));
+    if (stTxt) li.appendChild(el("span", "xp-mod-st", stTxt));
+    // tocar no módulo entra nele, já no que falta (penalidade primeiro)
+    const go = () => xpModGo(M.id);
+    li.tabIndex = 0; li.setAttribute("role", "button"); li.setAttribute("aria-label", M.name + ", nível " + M.lvl + (stTxt ? ": " + stTxt.toLowerCase() : "") + ". Entrar no módulo.");
+    li.addEventListener("click", go); li.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
     ul.appendChild(li);
     if (seen[M.id] && M.lvl > seen[M.id]) ups.push(M.name + " subiu para o nível " + M.lvl);
     seen[M.id] = M.lvl;

@@ -6127,7 +6127,7 @@ async function syncInvest() {
     else if (it) {
       const pos = (it.investments || []).filter(x => x.status !== "TOTAL_WITHDRAWAL" && typeof x.balance === "number" && x.balance !== 0);
       const cash = (it.accounts || []).filter(a => a.type !== "CREDIT" && typeof a.balance === "number");
-      const alo = pos.reduce((a, x) => a + x.balance, 0), bal = cash.reduce((a, x) => a + x.balance, 0), day = todayISO();
+      const alo = pos.reduce((a, x) => a + x.balance, 0), bal = cash.reduce((a, x) => a + x.balance, 0), day = todayISO(), prevPos = (o.pos || []).slice();
       o.pos = pos.map(x => ({ name: x.name, code: x.code, type: x.type, subtype: x.subtype, balance: r2(x.balance), orig: invCost(x), date: x.date, qty: x.quantity, profit: x.amountProfit })).sort((a, b) => b.balance - a.balance);
       o.name = invItemName(it); o.at = new Date().toISOString(); o.err = it.error ? "A Pluggy avisou: " + it.error : "";
       // extrato da conta: no primeiro uso, o último ano; depois, a partir da última busca
@@ -6142,7 +6142,8 @@ async function syncInvest() {
       o.movesTo = tr.to || day; if (!o.movesFrom || from < o.movesFrom) o.movesFrom = from;
       // compra feita e ainda não debitada (liquida em D+1/D+2): a corretora mostra o saldo em conta cheio, mas o ativo já
       // aparece no alocado. O disponível desconta o que ainda vai sair, como o "saldo projetado" da corretora.
-      const pend = invPendingBuys(it, pos, o.moves, day), pv = Math.min(bal, pend.reduce((a, x) => a + x.amount, 0));
+      invDetectBuys(o, prevPos, pos, day);
+      const pend = invPendingBuys(it, pos, o.moves, day, o), pv = Math.min(bal, pend.reduce((a, x) => a + x.amount, 0));
       o.snaps[day] = { alo: r2(alo), disp: r2(bal - Math.max(0, pv)), bal: r2(bal), pend: r2(Math.max(0, pv)), pendL: pend, at: d.at || new Date().toISOString() };
     }
     saveFin(); return it || null;
@@ -6154,8 +6155,36 @@ async function syncInvest() {
    desde essa data. Se todos os ativos têm a mesma data recente, a data é a da posição, não a da compra: não desconta nada. */
 // custo do ativo: o valor aplicado que a corretora informa; sem ele, o saldo menos o lucro informado
 function invCost(x) { const o = Number(x.amountOriginal); if (o > 0) return r2(o); const p = x.amountProfit; return typeof p === "number" && Number(x.balance) > 0 ? r2(x.balance - p) : null; }
-function invPendingBuys(it, pos, moves, day) {
+/* Compra percebida pela quantidade: entre uma atualização e outra a quantidade de um ativo subiu (ou apareceu um ativo
+   novo). Vale preço de hoje × quantidade a mais e fica a liquidar até sair no extrato um débito de valor parecido (±6%),
+   a partir do dia da compra (as compras do mesmo dia podem sair num débito só). Some depois de 7 dias. */
+function invDetectBuys(o, prev, pos, day) {
+  const key = x => x.code || x.name, hasQ = prev.length > 0 && prev.every(x => typeof x.qty === "number");
+  o.buys = (o.buys || []).filter(b => b.date >= addDaysISO(day, -7));
+  if (!hasQ) return;
+  pos.forEach(x => {
+    const q = Number(x.quantity); if (!(q > 0) || !(x.balance > 0)) return;
+    const p = prev.find(y => key(y) === key(x)), dq = q - (p ? p.qty : 0);
+    if (dq > 1e-9 && !o.buys.some(b => b.code === key(x) && b.q === q)) o.buys.push({ code: key(x), name: x.name || key(x), q, date: day, est: r2(x.balance / q * dq) });
+  });
+}
+function invBuysPending(o, moves) {
+  const buys = (o.buys || []).filter(b => !b.paid); if (!buys.length) return [];
+  const fee = /TAXA|CORRETAGEM|EMOLUMENTO|IOF|IRRF|CUST[OÓ]DIA/i, used = new Set((o.buys || []).filter(b => b.paid).map(b => b.paid));
+  const outs = (moves || []).filter(m => m.dir === "out" && !invKind(m) && !fee.test(m.desc || ""));
+  const near = (a, v) => Math.abs(a - v) <= Math.max(0.5, v * 0.06);
+  const find = (date, v) => outs.find(m => !used.has(m.id) && m.date >= date && near(m.amount, v));
+  [...new Set(buys.map(b => b.date))].forEach(d => {
+    const g = buys.filter(b => b.date === d && !b.paid), m = find(d, g.reduce((a, b) => a + b.est, 0));
+    if (m) { used.add(m.id); g.forEach(b => { b.paid = m.id; }); return; }
+    g.forEach(b => { const m1 = find(d, b.est); if (m1) { used.add(m1.id); b.paid = m1.id; } });
+  });
+  return buys.filter(b => !b.paid).map(b => ({ name: b.name, amount: b.est, date: b.date, est: true, qty: true }));
+}
+function invPendingBuys(it, pos, moves, day, o) {
   const out = [], d10 = v => String(v || "").slice(0, 10);
+  // compras percebidas pela quantidade (quando a corretora manda a quantidade): é a regra principal
+  if (o && pos.some(x => Number(x.quantity) > 0)) return invBuysPending(o, moves);
   const withTx = (it.investments || []).filter(x => Array.isArray(x.transactions));
   if (withTx.length) {
     withTx.forEach(x => x.transactions.forEach(t => { const ty = String(t.type || "").toUpperCase(), sd = d10(t.settlementDate), v = Math.abs(Number(t.amount) || (Number(t.value) || 0) * (Number(t.quantity) || 0)); if (ty === "BUY" && sd > day && v > 0) out.push({ name: x.name || x.code || "Ativo", amount: r2(v), date: d10(t.tradeDate || t.date) }); }));
@@ -7463,7 +7492,7 @@ function invOfCard() {
       tiles.append(tile("Montante", brl(T.tot), "alocado + disponível"), tile("Alocado", brl(T.alo), o.pos.length + (o.pos.length === 1 ? " ativo" : " ativos")), tile("Disponível", brl(T.disp), T.pend > 0 ? "saldo em conta " + brl(T.bal) + " − " + brl(T.pend) + " a liquidar" : "saldo em conta"),
         tile("Aportado", A != null ? brl(A) : "—", "transferências líquidas"), tile("Rendimento", gain != null ? brl(gain) : "—", gain != null && A > 0 ? pctf(gain / A) + " sobre o aportado" : "", gain == null ? "" : gain >= 0 ? "good" : "bad"));
       sec.appendChild(tiles);
-      if (T.pend > 0) sec.appendChild(el("p", "note muted", "A liquidar: " + T.pendL.map(x => x.est ? brl(x.amount) + " em compras ainda não debitadas (estimado: custo dos ativos menos as compras já debitadas no extrato)" : x.name + " " + brl(x.amount)).join(", ") + ". A compra já aparece no ativo, mas o débito na conta só sai em 1 ou 2 dias úteis; por isso o disponível já desconta esse valor (como o saldo projetado da corretora)."));
+      if (T.pend > 0) sec.appendChild(el("p", "note muted", "A liquidar: " + T.pendL.map(x => x.qty ? x.name + " ≈ " + brl(x.amount) + " (compra de " + fmtDate(x.date).slice(0, 5) + ")" : x.est ? brl(x.amount) + " em compras ainda não debitadas (estimado: custo dos ativos menos as compras já debitadas no extrato)" : x.name + " " + brl(x.amount)).join(", ") + ". A compra já aparece no ativo, mas o débito na conta só sai em 1 ou 2 dias úteis; por isso o disponível já desconta esse valor (como o saldo projetado da corretora)."));
     } else sec.appendChild(el("p", "note muted", invLoading ? "Buscando o saldo…" : "Ainda sem saldo: toque em Atualizar agora."));
     sec.appendChild(el("p", "note muted", (o.name || "Conexão") + (o.at ? " · atualizado em " + fmtStamp(o.at) : "") + ". A Pluggy renova os dados da corretora uma vez por dia."));
     const b = el("div", "btns");
@@ -7472,7 +7501,7 @@ function invOfCard() {
     b.append(up, ch); sec.appendChild(b);
     if (o.pos.length) {
       const d = el("details", "inv-list"); d.appendChild(el("summary", null, "Ativos (" + o.pos.length + ")"));
-      const ul = el("ul", "inv-rows"); o.pos.forEach(x => { const li = el("li"); li.append(el("span", null, x.name + (x.code && !x.name.includes(x.code) ? " (" + x.code + ")" : "")), el("span", "muted", (INV_SUB[x.subtype] || INV_TYPE[x.type] || "") + (x.orig > 0 ? " · custo " + brl(x.orig) : "") + (x.date ? " · desde " + fmtDate(String(x.date).slice(0, 10)).slice(0, 5) : "")), el("b", "money", brl(x.balance))); ul.appendChild(li); });
+      const ul = el("ul", "inv-rows"); o.pos.forEach(x => { const li = el("li"); li.append(el("span", null, x.name + (x.code && !x.name.includes(x.code) ? " (" + x.code + ")" : "")), el("span", "muted", (INV_SUB[x.subtype] || INV_TYPE[x.type] || "") + (x.qty > 0 ? " · " + fmtNum(x.qty) + (x.qty === 1 ? " un." : " un.") : "") + (x.orig > 0 ? " · custo " + brl(x.orig) : "") + (x.date ? " · desde " + fmtDate(String(x.date).slice(0, 10)).slice(0, 5) : "")), el("b", "money", brl(x.balance))); ul.appendChild(li); });
       d.appendChild(ul); sec.appendChild(d);
     }
     const tr = o.moves.filter(m => invKind(m)), other = o.moves.filter(m => !invKind(m));

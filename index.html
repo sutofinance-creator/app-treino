@@ -6127,8 +6127,7 @@ async function syncInvest() {
     else if (it) {
       const pos = (it.investments || []).filter(x => x.status !== "TOTAL_WITHDRAWAL" && typeof x.balance === "number" && x.balance !== 0);
       const cash = (it.accounts || []).filter(a => a.type !== "CREDIT" && typeof a.balance === "number");
-      const alo = pos.reduce((a, x) => a + x.balance, 0), disp = cash.reduce((a, x) => a + x.balance, 0), day = todayISO();
-      o.snaps[day] = { alo: r2(alo), disp: r2(disp), at: d.at || new Date().toISOString() };
+      const alo = pos.reduce((a, x) => a + x.balance, 0), bal = cash.reduce((a, x) => a + x.balance, 0), day = todayISO();
       o.pos = pos.map(x => ({ name: x.name, code: x.code, type: x.type, subtype: x.subtype, balance: r2(x.balance), orig: x.amountOriginal, date: x.date })).sort((a, b) => b.balance - a.balance);
       o.name = invItemName(it); o.at = new Date().toISOString(); o.err = it.error ? "A Pluggy avisou: " + it.error : "";
       // extrato da conta: no primeiro uso, o último ano; depois, a partir da última busca
@@ -6141,15 +6140,38 @@ async function syncInvest() {
       });
       o.moves.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
       o.movesTo = tr.to || day; if (!o.movesFrom || from < o.movesFrom) o.movesFrom = from;
+      // compra feita e ainda não debitada (liquida em D+1/D+2): a corretora mostra o saldo em conta cheio, mas o ativo já
+      // aparece no alocado. O disponível desconta o que ainda vai sair, como o "saldo projetado" da corretora.
+      const pend = invPendingBuys(it, pos, o.moves, day), pv = Math.min(bal, pend.reduce((a, x) => a + x.amount, 0));
+      o.snaps[day] = { alo: r2(alo), disp: r2(bal - Math.max(0, pv)), bal: r2(bal), pend: r2(Math.max(0, pv)), pendL: pend, at: d.at || new Date().toISOString() };
     }
     saveFin(); return it || null;
   } catch (e) { o.err = "Não consegui buscar a conta de investimentos: " + e.message; saveFin(); throw e; }
   finally { invLoading = false; }
 }
+/* Compras ainda não liquidadas. 1) Se a Pluggy mandar as operações do ativo, vale a compra (BUY) com liquidação depois de
+   hoje. 2) Se não, um ativo com data de compra nos últimos 4 dias e sem débito de valor parecido (±2%) no extrato da conta
+   desde essa data. Se todos os ativos têm a mesma data recente, a data é a da posição, não a da compra: não desconta nada. */
+function invPendingBuys(it, pos, moves, day) {
+  const out = [], d10 = v => String(v || "").slice(0, 10);
+  const withTx = (it.investments || []).filter(x => Array.isArray(x.transactions));
+  if (withTx.length) {
+    withTx.forEach(x => x.transactions.forEach(t => { const ty = String(t.type || "").toUpperCase(), sd = d10(t.settlementDate), v = Math.abs(Number(t.amount) || (Number(t.value) || 0) * (Number(t.quantity) || 0)); if (ty === "BUY" && sd > day && v > 0) out.push({ name: x.name || x.code || "Ativo", amount: r2(v), date: d10(t.tradeDate || t.date) }); }));
+    return out;
+  }
+  const lim = addDaysISO(day, -4), cand = pos.filter(x => Number(x.amountOriginal) > 0 && d10(x.date) >= lim && d10(x.date) <= day);
+  if (!cand.length || (pos.length > 1 && cand.length === pos.length && new Set(cand.map(x => d10(x.date))).size === 1)) return out;
+  cand.forEach(x => {
+    const dt = d10(x.date), v = Number(x.amountOriginal);
+    const paid = (moves || []).some(m => m.dir === "out" && !invKind(m) && m.date >= dt && Math.abs(m.amount - v) <= Math.max(0.05, v * 0.02));
+    if (!paid) out.push({ name: x.name || x.code || "Ativo", amount: r2(v), date: dt });
+  });
+  return out;
+}
 // montante em cada dia: a última foto até aquele dia (antes da primeira foto, sem valor)
 function invTotalsOn(dates) {
   const o = invOf(), ks = Object.keys(o.snaps).sort(); let j = -1;
-  return dates.map(d => { while (j + 1 < ks.length && ks[j + 1] <= d) j++; if (j < 0) return null; const x = o.snaps[ks[j]]; return { alo: x.alo, disp: x.disp, tot: r2(x.alo + x.disp), day: ks[j] }; });
+  return dates.map(d => { while (j + 1 < ks.length && ks[j + 1] <= d) j++; if (j < 0) return null; const x = o.snaps[ks[j]]; return { alo: x.alo, disp: x.disp, tot: r2(x.alo + x.disp), day: ks[j], bal: x.bal, pend: x.pend || 0, pendL: x.pendL || [] }; });
 }
 // total aportado até cada dia: transferências que entraram − as que saíram, mais os aportes anteriores ao extrato (informados à mão)
 function invAportOn(dates) {
@@ -7425,9 +7447,10 @@ function invOfCard() {
       const tiles = el("div", "tiles fin-tiles fin-tiles5");
       const tile = (label, num, sub, mod) => { const t = el("div", "tile" + (mod ? " " + mod : "")); t.append(el("span", "tile-label", label), el("span", "tile-num money", num)); if (sub) t.appendChild(el("span", "tile-sub", sub)); return t; };
       const gain = A != null ? T.tot - A : null;
-      tiles.append(tile("Montante", brl(T.tot), "alocado + disponível"), tile("Alocado", brl(T.alo), o.pos.length + (o.pos.length === 1 ? " ativo" : " ativos")), tile("Disponível", brl(T.disp), "saldo em conta"),
+      tiles.append(tile("Montante", brl(T.tot), "alocado + disponível"), tile("Alocado", brl(T.alo), o.pos.length + (o.pos.length === 1 ? " ativo" : " ativos")), tile("Disponível", brl(T.disp), T.pend > 0 ? "saldo em conta " + brl(T.bal) + " − " + brl(T.pend) + " a liquidar" : "saldo em conta"),
         tile("Aportado", A != null ? brl(A) : "—", "transferências líquidas"), tile("Rendimento", gain != null ? brl(gain) : "—", gain != null && A > 0 ? pctf(gain / A) + " sobre o aportado" : "", gain == null ? "" : gain >= 0 ? "good" : "bad"));
       sec.appendChild(tiles);
+      if (T.pend > 0) sec.appendChild(el("p", "note muted", "A liquidar: " + T.pendL.map(x => x.name + " " + brl(x.amount)).join(", ") + ". A compra já aparece no ativo, mas o débito na conta só sai em 1 ou 2 dias úteis; por isso o disponível já desconta esse valor (como o saldo projetado da corretora)."));
     } else sec.appendChild(el("p", "note muted", invLoading ? "Buscando o saldo…" : "Ainda sem saldo: toque em Atualizar agora."));
     sec.appendChild(el("p", "note muted", (o.name || "Conexão") + (o.at ? " · atualizado em " + fmtStamp(o.at) : "") + ". A Pluggy renova os dados da corretora uma vez por dia."));
     const b = el("div", "btns");
@@ -7436,7 +7459,7 @@ function invOfCard() {
     b.append(up, ch); sec.appendChild(b);
     if (o.pos.length) {
       const d = el("details", "inv-list"); d.appendChild(el("summary", null, "Ativos (" + o.pos.length + ")"));
-      const ul = el("ul", "inv-rows"); o.pos.forEach(x => { const li = el("li"); li.append(el("span", null, x.name + (x.code && !x.name.includes(x.code) ? " (" + x.code + ")" : "")), el("span", "muted", INV_SUB[x.subtype] || INV_TYPE[x.type] || ""), el("b", "money", brl(x.balance))); ul.appendChild(li); });
+      const ul = el("ul", "inv-rows"); o.pos.forEach(x => { const li = el("li"); li.append(el("span", null, x.name + (x.code && !x.name.includes(x.code) ? " (" + x.code + ")" : "")), el("span", "muted", (INV_SUB[x.subtype] || INV_TYPE[x.type] || "") + (x.date ? " · desde " + fmtDate(String(x.date).slice(0, 10)).slice(0, 5) : "")), el("b", "money", brl(x.balance))); ul.appendChild(li); });
       d.appendChild(ul); sec.appendChild(d);
     }
     const tr = o.moves.filter(m => invKind(m)), other = o.moves.filter(m => !invKind(m));

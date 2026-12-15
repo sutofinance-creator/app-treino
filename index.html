@@ -6128,7 +6128,7 @@ async function syncInvest() {
       const pos = (it.investments || []).filter(x => x.status !== "TOTAL_WITHDRAWAL" && typeof x.balance === "number" && x.balance !== 0);
       const cash = (it.accounts || []).filter(a => a.type !== "CREDIT" && typeof a.balance === "number");
       const alo = pos.reduce((a, x) => a + x.balance, 0), bal = cash.reduce((a, x) => a + x.balance, 0), day = todayISO();
-      o.pos = pos.map(x => ({ name: x.name, code: x.code, type: x.type, subtype: x.subtype, balance: r2(x.balance), orig: x.amountOriginal, date: x.date })).sort((a, b) => b.balance - a.balance);
+      o.pos = pos.map(x => ({ name: x.name, code: x.code, type: x.type, subtype: x.subtype, balance: r2(x.balance), orig: invCost(x), date: x.date, qty: x.quantity, profit: x.amountProfit })).sort((a, b) => b.balance - a.balance);
       o.name = invItemName(it); o.at = new Date().toISOString(); o.err = it.error ? "A Pluggy avisou: " + it.error : "";
       // extrato da conta: no primeiro uso, o último ano; depois, a partir da última busca
       const from = o.movesTo ? addDaysISO(o.movesTo, -7) : addDaysISO(day, -365);
@@ -6152,6 +6152,8 @@ async function syncInvest() {
 /* Compras ainda não liquidadas. 1) Se a Pluggy mandar as operações do ativo, vale a compra (BUY) com liquidação depois de
    hoje. 2) Se não, um ativo com data de compra nos últimos 4 dias e sem débito de valor parecido (±2%) no extrato da conta
    desde essa data. Se todos os ativos têm a mesma data recente, a data é a da posição, não a da compra: não desconta nada. */
+// custo do ativo: o valor aplicado que a corretora informa; sem ele, o saldo menos o lucro informado
+function invCost(x) { const o = Number(x.amountOriginal); if (o > 0) return r2(o); const p = x.amountProfit; return typeof p === "number" && Number(x.balance) > 0 ? r2(x.balance - p) : null; }
 function invPendingBuys(it, pos, moves, day) {
   const out = [], d10 = v => String(v || "").slice(0, 10);
   const withTx = (it.investments || []).filter(x => Array.isArray(x.transactions));
@@ -6162,18 +6164,18 @@ function invPendingBuys(it, pos, moves, day) {
   // todos os ativos com a mesma data: é a data da posição (o dia dos dados), não a da compra. Estima pelo custo: o que os
   // ativos custaram menos as compras já debitadas no extrato. Só quando todos têm custo e a conta nunca teve venda.
   if (pos.length > 1 && new Set(pos.map(x => d10(x.date))).size === 1) {
-    if (!pos.every(x => Number(x.amountOriginal) > 0)) return out;
+    if (!pos.every(x => invCost(x) > 0)) return out;
     const internal = (moves || []).filter(m => !invKind(m));
     if (internal.some(m => m.dir === "in" && /VENDA/i.test(m.desc || ""))) return out;
     const paid = internal.filter(m => m.dir === "out" && !/TAXA|CORRETAGEM|EMOLUMENTO|IOF|IRRF|CUST[OÓ]DIA/i.test(m.desc || "")).reduce((a, m) => a + m.amount, 0);
-    const pend = r2(pos.reduce((a, x) => a + Number(x.amountOriginal), 0) - paid);
+    const pend = r2(pos.reduce((a, x) => a + invCost(x), 0) - paid);
     if (pend >= 1) out.push({ name: "Compras ainda não debitadas", amount: pend, est: true });
     return out;
   }
-  const lim = addDaysISO(day, -4), cand = pos.filter(x => Number(x.amountOriginal) > 0 && d10(x.date) >= lim && d10(x.date) <= day);
+  const lim = addDaysISO(day, -4), cand = pos.filter(x => invCost(x) > 0 && d10(x.date) >= lim && d10(x.date) <= day);
   if (!cand.length) return out;
   cand.forEach(x => {
-    const dt = d10(x.date), v = Number(x.amountOriginal);
+    const dt = d10(x.date), v = invCost(x);
     const paid = (moves || []).some(m => m.dir === "out" && !invKind(m) && m.date >= dt && Math.abs(m.amount - v) <= Math.max(0.05, v * 0.02));
     if (!paid) out.push({ name: x.name || x.code || "Ativo", amount: r2(v), date: dt });
   });

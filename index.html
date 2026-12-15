@@ -80,6 +80,8 @@ main { max-width: 720px; margin: 0 auto; padding: 16px 16px calc(48px + env(safe
 .datebar input { font: 500 16px var(--font-body); color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); padding: 6px 8px; color-scheme: dark; }
 .datebar .hint { font-size: 13px; color: var(--muted); }
 .card { padding: 16px 14px 14px; display: grid; gap: 10px; }
+.ms-tdays { display: grid; gap: 12px; margin-bottom: 8px; }
+.ms-tdays .inputs { align-items: end; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 /* exercício completo: carga, séries e reps preenchidos e séries ≥ as do plano */
 .card.ex-ok { border-color: rgba(60, 240, 165, .85); background: linear-gradient(rgba(60, 240, 165, .16), rgba(60, 240, 165, .16)), var(--surface); }
 .card.ex-ok::before { background: linear-gradient(90deg, var(--good), transparent); }
@@ -4361,38 +4363,71 @@ function msSetTaskTime(x, sec, iso, fromGeral) {
   x.upd = Date.now(); saveMs();
   return diff;
 }
-// campo "Tempo que levou" + opção de descontar do trabalho geral do dia; st guarda o que foi digitado
+/* Ajuste do tempo da missão, por dia: cada dia em que a missão tem tempo é uma linha (e dá para incluir outro dia).
+   O tempo de cada dia sai do trabalho fora das missões DAQUELE dia (ou volta para ele, ao diminuir): o total de cada dia não
+   muda e a distribuição do tempo pelos dias fica certa. st.rows = [{ d, time, add }] guarda o que foi digitado. */
 function msTimeFields(x, idp, iso, st) {
-  const w = el("div", "ms-timefields");
-  const f = el("div", "field"); const l = el("label", null, "Tempo que levou"); l.htmlFor = idp + "time";
-  const i = el("input"); i.id = idp + "time"; i.placeholder = "Ex.: 40 ou 1h20"; i.autocomplete = "off";
-  if (st.time == null) st.time = msTaskSec(x.id) >= 60 ? fmtDurIn(msTaskSec(x.id)) : "";
-  i.value = st.time; i.addEventListener("input", () => { st.time = i.value; });
-  f.append(l, i); w.appendChild(f);
-  // o tempo de cada dia em que a missão já tem registro (o campo acima é o total de todos os dias)
-  const per = msTaskDays(x.id), td = todayISO();
-  w.appendChild(el("p", "note muted", "Registrado no cronômetro: " + fmtHM(msTaskSec(x.id)) + (per.length > 1 || (per.length === 1 && per[0][0] !== iso) ? " (" + per.map(([d, v]) => (d === td ? "hoje" : fmtDate(d).slice(0, 5)) + ": " + fmtHM(v)).join(" · ") + ")" : "") + ". Se esqueceu de apertar, coloque o tempo total aproximado (em minutos, ou como 1h20)."));
-  // dia em que o tempo a mais foi feito: o tempo sai do trabalho fora das missões DESSE dia (o total daquele dia não muda)
-  if (!st.day) st.day = iso;
-  const fd = el("div", "field"), ld = el("label", null, "Dia em que esse tempo foi feito"), di = el("input"); ld.htmlFor = idp + "tday";
-  di.type = "date"; di.id = idp + "tday"; di.max = td; di.value = st.day; fd.append(ld, di); w.appendChild(fd);
-  const nt = el("p", "note muted"); nt.id = idp + "tdaynote";
-  const upd = () => { const d = st.day; nt.textContent = "O tempo da missão faz parte do trabalho que já estava contando " + (d === td ? "hoje" : "em " + fmtDate(d).slice(0, 5)) + " (" + fmtHM(msGeralFree(d)) + " fora das missões): o total desse dia não muda. Diminuir devolve o tempo para o trabalho fora das missões."; };
-  di.addEventListener("change", () => { if (di.value && di.value <= td) st.day = di.value; else di.value = st.day; upd(); });
-  st.fromGeral = true; upd(); w.appendChild(nt);
+  const td = todayISO(), w = el("div", "ms-timefields");
+  if (!st.rows) {
+    const per = msTaskDays(x.id); st.rows = per.map(([d, v]) => ({ d, time: v >= 60 ? fmtDurIn(v) : "" }));
+    if (!st.rows.some(r => r.d === iso)) st.rows.push({ d: iso, time: "" });
+    st.rows.sort((a, b) => a.d.localeCompare(b.d));
+  }
+  w.appendChild(el("p", "field-l", "Tempo que levou, por dia"));
+  const list = el("div", "ms-tdays"); w.appendChild(list);
+  const tot = el("p", "note"); tot.id = idp + "ttotal";
+  const sum = () => { let t = 0; st.rows.forEach(r => { const m = parseDurMin((r.time || "").trim()); if (m != null) t += m; }); tot.textContent = "Total da missão: " + fmtHM(Math.round(t * 60)) + " (registrado no cronômetro: " + fmtHM(msTaskSec(x.id)) + ")."; };
+  const draw = () => {
+    list.innerHTML = "";
+    st.rows.forEach((r, k) => {
+      const row = el("div", "inputs two");
+      const fd = el("div", "field"), ld = el("label", null, r.add ? "Dia" : (r.d === td ? "Hoje" : fmtDate(r.d).slice(0, 5))); ld.htmlFor = idp + "td-" + k;
+      if (r.add) { const di = el("input"); di.type = "date"; di.id = idp + "td-" + k; di.max = td; di.value = r.d || ""; di.addEventListener("change", () => { if (di.value && di.value <= td && !st.rows.some((o, j) => j !== k && o.d === di.value)) r.d = di.value; else di.value = r.d || ""; free.textContent = r.d ? "Livre nesse dia: " + fmtHM(msGeralFree(r.d)) + " fora das missões" : ""; }); fd.append(ld, di); }
+      else fd.append(ld, el("span", "note muted", "Livre: " + fmtHM(msGeralFree(r.d)) + " fora das missões"));
+      const ft = el("div", "field"), lt = el("label", null, "Tempo"), it = el("input"); lt.htmlFor = idp + "tm-" + k;
+      it.id = idp + "tm-" + k; it.placeholder = "Ex.: 40 ou 1h20"; it.autocomplete = "off"; it.value = r.time || "";
+      it.addEventListener("input", () => { r.time = it.value; sum(); }); ft.append(lt, it);
+      const free = el("span", "note muted", r.add && r.d ? "Livre nesse dia: " + fmtHM(msGeralFree(r.d)) + " fora das missões" : ""); if (r.add) fd.appendChild(free);
+      row.append(fd, ft); list.appendChild(row);
+    });
+  };
+  draw();
+  const more = el("button", "btn ghost", "+ Outro dia"); more.type = "button"; more.id = idp + "tadd";
+  more.addEventListener("click", () => { st.rows.push({ d: "", time: "", add: true }); draw(); sum(); const n = document.getElementById(idp + "td-" + (st.rows.length - 1)); if (n) n.focus(); });
+  const bb = el("div", "btns"); bb.appendChild(more); w.appendChild(bb);
+  sum(); w.appendChild(tot);
+  w.appendChild(el("p", "note muted", "Coloque o tempo de cada dia (em minutos, ou como 1h20). O tempo da missão faz parte do trabalho daquele dia: sai do que estava fora das missões e o total do dia não muda. Diminuir devolve o tempo para o trabalho fora das missões."));
+  st.fromGeral = true;
   return w;
 }
 // trabalho fora das missões num dia (o que ainda pode virar tempo de missão)
 function msGeralFree(d) { const g = msData(); return ((g.days[d] || {})[MS_GERAL] || 0) + (g.timer && g.timer.tid === MS_GERAL && d === todayISO() ? msRun(d, MS_GERAL) : 0); }
 function msTaskDays(tid) { const g = msData(), out = Object.keys(g.days).filter(d => g.days[d] && g.days[d][tid] > 0).sort().map(d => [d, g.days[d][tid]]); if (g.timer && g.timer.tid === tid) { const t = todayISO(), r = Math.floor((Date.now() - g.timer.startedAt) / 1000), e = out.find(([d]) => d === t); if (e) e[1] += r; else out.push([t, r]); } return out; }
-// aplica o que foi digitado; devolve mensagem de erro ou ""
+// aplica o que foi digitado (dia a dia); devolve mensagem de erro ou "" (nada é gravado se algum dia não fecha)
 function msApplyTime(x, st, iso) {
-  const v = (st.time || "").trim(); if (!v) return "";
-  const min = parseDurMin(v); if (min == null || min > 24 * 60) return "Não entendi o tempo. Use minutos (ex.: 40) ou horas e minutos (ex.: 1h20).";
-  // o tempo da missão sai do trabalho fora das missões do dia escolhido: não pode passar dele (o total daquele dia não aumenta)
-  const day = st.day && st.day <= todayISO() ? st.day : iso, free = msGeralFree(day), add = Math.round(min * 60) - msTaskSec(x.id);
-  if (add > free + 30) return "O trabalho de " + (day === todayISO() ? "hoje" : fmtDate(day).slice(0, 5)) + " tem " + fmtHM(free) + " fora das missões, e a missão precisaria de mais " + fmtHM(add) + ". Se esse tempo foi feito em outro dia, escolha o dia no campo acima. O tempo da missão faz parte do total do dia, não soma a ele: se você trabalhou mais do que o relógio marcou, ajuste antes o total daquele dia em \"Ajustar tempo do trabalho\".";
-  msSetTaskTime(x, min * 60, day, true); return "";
+  const rows = (st.rows || []).filter(r => r.d && (r.time || "").trim() !== "");
+  if (!rows.length) return "";
+  const td = todayISO(), dn = d => d === td ? "hoje" : fmtDate(d).slice(0, 5), plan = [];
+  for (const r of rows) {
+    const min = parseDurMin(r.time.trim()); if (min == null || min > 24 * 60) return "Não entendi o tempo de " + dn(r.d) + ". Use minutos (ex.: 40) ou horas e minutos (ex.: 1h20).";
+    const cur = (msTaskDays(x.id).find(([d]) => d === r.d) || [0, 0])[1], add = Math.round(min * 60) - cur, free = msGeralFree(r.d);
+    if (add > free + 30) return "O trabalho de " + dn(r.d) + " tem " + fmtHM(free) + " fora das missões, e a missão precisaria de mais " + fmtHM(add) + " nesse dia. O tempo da missão faz parte do total do dia, não soma a ele: se você trabalhou mais do que o relógio marcou, ajuste antes o total desse dia em \"Ajustar tempo do trabalho\" (com o dia escolhido no topo das Missões).";
+    plan.push([r.d, Math.round(min * 60)]);
+  }
+  plan.forEach(([d, sec]) => msSetDayTime(x, d, sec));
+  return "";
+}
+// tempo da missão num dia: a diferença sai do (ou volta para o) trabalho fora das missões desse dia
+function msSetDayTime(x, d, sec) {
+  const g = ensureMs();
+  if (g.timer && (g.timer.tid === x.id || g.timer.tid === MS_GERAL)) { const wasMis = g.timer.tid === x.id; msStop(true); if (wasMis) g.timer = { tid: x.id, startedAt: Date.now() }; else msResumeWork(); }
+  g.days[d] = g.days[d] || {};
+  const diff = Math.round(sec) - (g.days[d][x.id] || 0); if (!diff) return 0;
+  if (diff > 0) { const take = Math.min(diff, g.days[d][MS_GERAL] || 0); if (take) { g.days[d][MS_GERAL] -= take; if (!g.days[d][MS_GERAL]) delete g.days[d][MS_GERAL]; } }
+  else g.days[d][MS_GERAL] = (g.days[d][MS_GERAL] || 0) - diff;
+  g.days[d][x.id] = (g.days[d][x.id] || 0) + diff; if (!g.days[d][x.id]) delete g.days[d][x.id];
+  x.upd = Date.now(); saveMs();
+  return diff;
 }
 function msTimeForm(x, idp, iso) {
   const st = msUI.timeDraft && msUI.timeDraft.id === x.id ? msUI.timeDraft : (msUI.timeDraft = { id: x.id });
@@ -4401,7 +4436,7 @@ function msTimeForm(x, idp, iso) {
   const msg = el("p", "note"), b = el("div", "btns");
   const ok = el("button", "btn", "Salvar"); ok.type = "button"; ok.id = idp + "timeok";
   ok.addEventListener("click", () => {
-    if (!(st.time || "").trim()) { flash(msg, "Coloque o tempo total da missão.", "err"); return; }
+    if (!(st.rows || []).some(r => r.d && (r.time || "").trim())) { flash(msg, "Coloque o tempo de pelo menos um dia.", "err"); return; }
     const err = msApplyTime(x, st, iso); if (err) { flash(msg, err, "err"); return; }
     msUI.timeEdit = null; msUI.timeDraft = null; msUI.msg = "Tempo de “" + x.title + "” ajustado para " + fmtHM(msTaskSec(x.id)) + "."; renderMissoes();
   });
@@ -4411,7 +4446,7 @@ function msTimeForm(x, idp, iso) {
 }
 function msTimeBtn(x, idp) {
   const a = el("button", "linkbtn ms-timebtn", "Ajustar tempo"); a.type = "button"; a.id = idp + "timebtn-" + x.id;
-  a.addEventListener("click", () => { msUI.timeEdit = x.id; msUI.timeDraft = null; msUI.closing = null; msUI.editing = null; msUI.waiting = null; renderMissoes(); const t = document.getElementById(idp + x.id + "-time"); if (t) { t.scrollIntoView({ block: "center" }); t.focus(); } });
+  a.addEventListener("click", () => { msUI.timeEdit = x.id; msUI.timeDraft = null; msUI.closing = null; msUI.editing = null; msUI.waiting = null; renderMissoes(); const t = [...document.querySelectorAll('[id^="' + idp + x.id + '-tm-"]')].pop(); if (t) { t.scrollIntoView({ block: "center" }); t.focus(); } });
   return a;
 }
 /* Ajustar o trabalho geral de um dia (ex.: esqueceu o cronômetro ligado). O tempo das missões não muda (cada uma tem o

@@ -6128,6 +6128,7 @@ async function syncInvest() {
       const pos = (it.investments || []).filter(x => x.status !== "TOTAL_WITHDRAWAL" && typeof x.balance === "number" && x.balance !== 0);
       const cash = (it.accounts || []).filter(a => a.type !== "CREDIT" && typeof a.balance === "number");
       const alo = pos.reduce((a, x) => a + x.balance, 0), bal = cash.reduce((a, x) => a + x.balance, 0), day = todayISO(), prevPos = (o.pos || []).slice();
+      const prevDay = o.at ? dayOfTs(new Date(o.at).getTime()) : day; // a compra percebida agora foi feita depois da última busca
       o.pos = pos.map(x => ({ name: x.name, code: x.code, type: x.type, subtype: x.subtype, balance: r2(x.balance), orig: invCost(x), date: x.date, qty: x.quantity, profit: x.amountProfit })).sort((a, b) => b.balance - a.balance);
       o.name = invItemName(it); o.at = new Date().toISOString(); o.err = it.error ? "A Pluggy avisou: " + it.error : "";
       // extrato da conta: no primeiro uso, o último ano; depois, a partir da última busca
@@ -6142,8 +6143,9 @@ async function syncInvest() {
       o.movesTo = tr.to || day; if (!o.movesFrom || from < o.movesFrom) o.movesFrom = from;
       // compra feita e ainda não debitada (liquida em D+1/D+2): a corretora mostra o saldo em conta cheio, mas o ativo já
       // aparece no alocado. O disponível desconta o que ainda vai sair, como o "saldo projetado" da corretora.
-      invDetectBuys(o, prevPos, pos, day);
-      const pend = invPendingBuys(it, pos, o.moves, day, o), pv = Math.min(bal, pend.reduce((a, x) => a + x.amount, 0));
+      const A0 = invAportOn([day])[0];
+      invDetectBuys(o, prevPos, pos, day, { bal, A: A0, from: prevDay < day ? prevDay : day });
+      const pend = invPendingBuys(it, pos, o.moves, day, o, { bal, A: A0 }), pv = Math.min(bal, pend.reduce((a, x) => a + x.amount, 0));
       o.snaps[day] = { alo: r2(alo), disp: r2(bal - Math.max(0, pv)), bal: r2(bal), pend: r2(Math.max(0, pv)), pendL: pend, at: d.at || new Date().toISOString() };
     }
     saveFin(); return it || null;
@@ -6158,33 +6160,44 @@ function invCost(x) { const o = Number(x.amountOriginal); if (o > 0) return r2(o
 /* Compra percebida pela quantidade: entre uma atualização e outra a quantidade de um ativo subiu (ou apareceu um ativo
    novo). Vale preço de hoje × quantidade a mais e fica a liquidar até sair no extrato um débito de valor parecido (±6%),
    a partir do dia da compra (as compras do mesmo dia podem sair num débito só). Some depois de 7 dias. */
-function invDetectBuys(o, prev, pos, day) {
+function invDetectBuys(o, prev, pos, day, ctx) {
   const key = x => x.code || x.name, hasQ = prev.length > 0 && prev.every(x => typeof x.qty === "number");
   o.buys = (o.buys || []).filter(b => b.date >= addDaysISO(day, -7));
   if (!hasQ) return;
   pos.forEach(x => {
     const q = Number(x.quantity); if (!(q > 0) || !(x.balance > 0)) return;
     const p = prev.find(y => key(y) === key(x)), dq = q - (p ? p.qty : 0);
-    if (dq > 1e-9 && !o.buys.some(b => b.code === key(x) && b.q === q)) o.buys.push({ code: key(x), name: x.name || key(x), q, date: day, est: r2(x.balance / q * dq) });
+    // from: a compra foi feita depois da última busca (o débito pode já ter saído até hoje); bal0/a0: saldo em conta e total
+    // aportado agora, para perceber depois que o saldo caiu com a compensação
+    if (dq > 1e-9 && !o.buys.some(b => b.code === key(x) && b.q === q)) o.buys.push({ code: key(x), name: x.name || key(x), q, date: day, from: (ctx && ctx.from) || day, est: r2(x.balance / q * dq), bal0: ctx ? r2(ctx.bal) : null, a0: ctx && ctx.A != null ? r2(ctx.A) : null, at: Date.now() });
   });
 }
-function invBuysPending(o, moves) {
+function invBuysPending(o, moves, ctx) {
   const buys = (o.buys || []).filter(b => !b.paid); if (!buys.length) return [];
   const fee = /TAXA|CORRETAGEM|EMOLUMENTO|IOF|IRRF|CUST[OÓ]DIA/i, used = new Set((o.buys || []).filter(b => b.paid).map(b => b.paid));
   const outs = (moves || []).filter(m => m.dir === "out" && !invKind(m) && !fee.test(m.desc || ""));
   const near = (a, v) => Math.abs(a - v) <= Math.max(0.5, v * 0.06);
   const find = (date, v) => outs.find(m => !used.has(m.id) && m.date >= date && near(m.amount, v));
   [...new Set(buys.map(b => b.date))].forEach(d => {
-    const g = buys.filter(b => b.date === d && !b.paid), m = find(d, g.reduce((a, b) => a + b.est, 0));
+    const g = buys.filter(b => b.date === d && !b.paid), from = g.reduce((a, b) => (b.from || d) < a ? (b.from || d) : a, d), m = find(from, g.reduce((a, b) => a + b.est, 0));
     if (m) { used.add(m.id); g.forEach(b => { b.paid = m.id; }); return; }
-    g.forEach(b => { const m1 = find(d, b.est); if (m1) { used.add(m1.id); b.paid = m1.id; } });
+    g.forEach(b => { const m1 = find(b.from || d, b.est); if (m1) { used.add(m1.id); b.paid = m1.id; } });
   });
+  /* Pelo saldo: desde a compra mais antiga ainda em aberto, quanto o saldo em conta caiu (tirando o efeito de aportes e
+     retiradas do período e dos débitos já reconhecidos acima)? Cada compra coberta por essa queda (com folga de 15% para a
+     diferença de preço) conta como compensada. */
+  const open = buys.filter(b => !b.paid && b.bal0 != null && b.a0 != null).sort((x, y) => (x.at || 0) - (y.at || 0));
+  if (open.length && ctx && ctx.bal != null && ctx.A != null) {
+    const f = open[0], byId = new Map((moves || []).map(m => [m.id, m])); let drop = f.bal0 + (ctx.A - f.a0) - ctx.bal;
+    new Set((o.buys || []).filter(b => b.paid && b.paid !== "saldo").map(b => b.paid)).forEach(id => { const m = byId.get(id); if (m && m.date >= f.date) drop -= m.amount; });
+    for (const b of open) { if (drop + 0.5 >= b.est * 0.85) { b.paid = "saldo"; drop -= b.est; } else break; }
+  }
   return buys.filter(b => !b.paid).map(b => ({ name: b.name, amount: b.est, date: b.date, est: true, qty: true }));
 }
-function invPendingBuys(it, pos, moves, day, o) {
+function invPendingBuys(it, pos, moves, day, o, ctx) {
   const out = [], d10 = v => String(v || "").slice(0, 10);
   // compras percebidas pela quantidade (quando a corretora manda a quantidade): é a regra principal
-  if (o && pos.some(x => Number(x.quantity) > 0)) return invBuysPending(o, moves);
+  if (o && pos.some(x => Number(x.quantity) > 0)) return invBuysPending(o, moves, ctx);
   const withTx = (it.investments || []).filter(x => Array.isArray(x.transactions));
   if (withTx.length) {
     withTx.forEach(x => x.transactions.forEach(t => { const ty = String(t.type || "").toUpperCase(), sd = d10(t.settlementDate), v = Math.abs(Number(t.amount) || (Number(t.value) || 0) * (Number(t.quantity) || 0)); if (ty === "BUY" && sd > day && v > 0) out.push({ name: x.name || x.code || "Ativo", amount: r2(v), date: d10(t.tradeDate || t.date) }); }));

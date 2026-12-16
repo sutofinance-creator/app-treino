@@ -7731,15 +7731,26 @@ function forcaTasks() {
   const w = dayWorkout(today, sd);
   if (!w) return { free: true, freeText: "Hoje não está marcado como dia de treino no calendário. Nada pendente.", tasks: [] };
   const rec = (state.logs[todayISO()] && state.logs[todayISO()].e) || {};
-  const done = w.ex.filter(x => exerciseDone(rec[x.id])).length, total = w.ex.length, all = done === total;
-  // o mínimo dos exercícios (Metas; padrão: metade): o treino conta como feito (mesma regra do XP), e o que ficou de fora aparece como pendente
-  const ok = all || fOkPart(done, total, today), left = w.ex.filter(x => !exerciseDone(rec[x.id])).map(x => x.name);
-  return { tasks: [{ id: "task-" + w.id, title: w.name, optional: !!w.optional, complete: ok, pct: done / total,
-    label: all ? "Concluído" : ok ? "Feito · " + done + "/" + total : (w.optional ? "Opcional · " : "") + done + "/" + total,
-    sub: all ? "Todos os exercícios registrados hoje." : ok ? "Treino contado como feito. Ficou pendente: " + listPt(left) + "." : (w.focus ? w.focus + " " : "") + "Faltam " + (total - done) + " de " + total + " exercícios.",
-    go: () => enterForca(w.id) }] };
+  const done = w.ex.filter(x => exerciseDone(rec[x.id])).length, total = w.ex.length;
+  // o mínimo dos exercícios (Metas; padrão: metade): o treino conta como feito e rende XP (mesma regra do XP). Completo só com
+  // todos os exercícios completos (carga, séries e reps, com as séries do plano); o que falta aparece como pendente.
+  const ok = done === total || fOkPart(done, total, today), left = exLeftTxt(w, rec), all = !left.length;
+  const firstLeft = w.ex.find(x => !exFull(x, rec[x.id]));
+  return { tasks: [{ id: "task-" + w.id, title: w.name, optional: !!w.optional, complete: ok, partial: ok && !all ? left : null, pct: done / total,
+    label: all ? "Concluído" : ok ? "Feito · falta completar " + left.length : (w.optional ? "Opcional · " : "") + done + "/" + total,
+    sub: all ? "Todos os exercícios completos hoje." : ok ? "Treino contado como feito. Falta completar: " + listPt(left) + "." : (w.focus ? w.focus + " " : "") + "Faltam " + (total - done) + " de " + total + " exercícios.",
+    go: () => { enterForca(w.id); if (firstLeft) setTimeout(() => { const c = document.getElementById("card-" + firstLeft.id); if (c) c.scrollIntoView({ block: "center" }); }, 60); } }] };
 }
 
+// exercícios que faltam completar (sem registro, ou com séries abaixo do plano, ou com carga/séries/reps em branco)
+function exLeftTxt(w, rec) {
+  return w.ex.filter(x => !exFull(x, rec[x.id])).map(x => {
+    const e = rec[x.id], ps = exPlanSets(x);
+    if (!e || !exerciseDone(e)) return x.name;
+    if (e.sets != null && ps && e.sets < ps) return x.name + " (" + e.sets + " de " + ps + " séries)";
+    return x.name + " (falta " + [e.kg == null ? "carga" : "", e.sets == null ? "séries" : "", e.reps == null ? "reps" : ""].filter(Boolean).join(", ") + ")";
+  });
+}
 function moduleTasks(id) {
   const r = id === "forca" ? forcaTasks() : id === "inteligencia" ? intelTasks() : id === "financas" ? finTasks() : id === "estamina" ? staminaTasks() : id === "graca" ? gracaTasks() : id === "missoes" ? missoesTasks() : { tasks: [] };
   if (!r.setup && modOn(id)) { const pt = penTasks(id); if (pt.length) r.tasks = pt.concat(r.tasks || []); }
@@ -9014,9 +9025,11 @@ function penBox(P, idp) {
 function xpModState(id, P) {
   if ((P || []).some(p => p.mod === id && !p.done)) return "pen";
   const f = moduleTasks(id); if (f.setup) return "";
-  return f.tasks.some(t => !t.complete && !t.optional) ? "pend" : "ok";
+  return f.tasks.some(t => (!t.complete && !t.optional) || (t.partial && t.partial.length)) ? "pend" : "ok";
 }
-function xpModGo(id) { const f = moduleTasks(id), t = (f.tasks || []).find(x => !x.complete && !x.optional); if (t && t.go) t.go(); else enterModule(id); }
+// o que falta, quando a tarefa já conta como feita mas não está completa (ex.: treino com exercícios incompletos)
+function xpModPartial(id) { const t = (moduleTasks(id).tasks || []).find(x => x.complete && x.partial && x.partial.length); return t ? "Falta completar: " + listPt(t.partial) + "." : ""; }
+function xpModGo(id) { const f = moduleTasks(id), t = (f.tasks || []).find(x => (!x.complete && !x.optional) || (x.partial && x.partial.length)); if (t && t.go) t.go(); else enterModule(id); }
 function penTasks(id) {
   return penToday().filter(p => p.mod === id).map(p => ({ id: "task-" + p.key, title: "Penalidade: " + p.title, label: p.done ? "Feito" : "Falta", sub: p.txt, pct: p.pct, complete: p.done,
     go: () => {
@@ -9078,6 +9091,7 @@ function xpCard() {
     bar.setAttribute("role", "img"); bar.setAttribute("aria-label", M.name + ": " + M.cur + " de " + M.need + " XP para o nível " + (M.lvl + 1));
     li.append(hd, bar, el("span", "xp-mod-s", M.cur.toLocaleString("pt-BR") + " / " + M.need.toLocaleString("pt-BR") + " XP" + (m ? " · " + xpModWhy(m) : "")));
     if (stTxt) li.appendChild(el("span", "xp-mod-st", stTxt));
+    if (st === "pend") { const pt = xpModPartial(M.id); if (pt) li.appendChild(el("span", "xp-mod-s", pt)); }
     // tocar no módulo entra nele, já no que falta (penalidade primeiro)
     const go = () => xpModGo(M.id);
     li.tabIndex = 0; li.setAttribute("role", "button"); li.setAttribute("aria-label", M.name + ", nível " + M.lvl + (stTxt ? ": " + stTxt.toLowerCase() : "") + ". Entrar no módulo.");
@@ -9360,13 +9374,13 @@ function rtDemand(iso, plan, sim) {
       const rec = (state.logs[iso] && state.logs[iso].e) || {};
       if (wo.w) {
         exDone = wo.w.ex.filter(x => exerciseDone(rec[x.id])).length;
-        exLeft = wo.w.ex.filter(x => !exerciseDone(rec[x.id])).map(x => x.name);
+        exLeft = exLeftTxt(wo.w, rec);
         // metade ou mais: treino feito; o que faltou fica marcado como pendente e não ocupa mais horário
         dur = exDone >= wo.w.ex.length || fOkPart(exDone, exTot, iso) ? 0 : Math.round(wo.dur * (1 - exDone / wo.w.ex.length));
       }
       else if (hasEntries(iso)) { dur = 0; exDone = 1; }
       part("forca", "forca", exDone, exTot, wo.w ? "exercícios" : "treino");
-      if (wo.w && exLeft.length && fOkPart(exDone, exTot, iso)) okParts.forca = { credit: exTot - exDone, note: "Ficou pendente: " + listPt(exLeft) + "." };
+      if (wo.w && exLeft.length && fOkPart(exDone, exTot, iso)) okParts.forca = { credit: exTot - exDone, note: "Falta completar: " + listPt(exLeft) + "." };
     }
     // mínimo da Força: a parte dos exercícios definida em Metas; treino opcional (Reforço) inteiro passa do mínimo
     const fdur = Math.max(10, dur); let fmin, fbey = false;
@@ -9378,7 +9392,7 @@ function rtDemand(iso, plan, sim) {
       const rec = (state.logs[todayISO()] && state.logs[todayISO()].e) || {}, nx = wo.w.ex.find(x => !exerciseDone(rec[x.id]));
       if (nx) rtFocus("card-" + nx.id);
     } });
-    else dn({ key: "forca", mod: "forca", title: "Treino: " + wo.name, sub: wo.w ? exDone + " de " + exTot + " exercícios" + (exLeft.length ? " · ficou pendente: " + listPt(exLeft) : "") : "Feito" }, "Treino " + wo.name);
+    else dn({ key: "forca", mod: "forca", title: "Treino: " + wo.name, sub: wo.w ? exDone + " de " + exTot + " exercícios" + (exLeft.length ? " · falta completar: " + listPt(exLeft) : "") : "Feito" }, "Treino " + wo.name);
   }
   const pf = P.find(p => p.key === "pen-forca");
   if (pf && modOn("forca") && (!pf.done || okd.includes("pen-forca"))) add({ key: "pen-forca", mod: "forca", title: "Penalidade: " + PEN_FLEX + " flexões", sub: "Missão de penalidade da Força. Faça e toque em Concluir.", dur: 10, win: tw, rank: 1, pen: true, go: () => rtFocus("pen-box") });

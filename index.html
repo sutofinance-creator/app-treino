@@ -80,6 +80,9 @@ main { max-width: 720px; margin: 0 auto; padding: 16px 16px calc(48px + env(safe
 .datebar input { font: 500 16px var(--font-body); color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); padding: 6px 8px; color-scheme: dark; }
 .datebar .hint { font-size: 13px; color: var(--muted); }
 .card { padding: 16px 14px 14px; display: grid; gap: 10px; }
+.plan-late { display: grid; gap: 4px; padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px dashed var(--line); }
+.plan-late-t { font: 700 11px var(--font-display); letter-spacing: .08em; text-transform: uppercase; color: var(--warn); }
+.plan .plan-late-t:not(:first-child) { color: var(--accent); }
 .ms-tdays { display: grid; gap: 12px; margin-bottom: 8px; }
 .ms-tdays .inputs { align-items: end; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 /* exercício completo: carga, séries e reps preenchidos e séries ≥ as do plano */
@@ -2722,6 +2725,20 @@ function goalFinish(sub, iso) {
   while (rem > 0 && i < 1500) { d = addDaysISO(d, 1); i++; if (studyDay(sub, d)) rem -= Math.max(1, g.qty || 1); }
   return rem > 0 ? null : d;
 }
+/* Atrasos do cronograma (sub.plan): teoria de dias anteriores não marcada e exercícios que a contagem total (com a de hoje)
+   ainda não cobriu, do dia mais antigo para o mais novo. A teoria feita com atraso é marcada no registro do dia em que foi
+   feita (rec.late[dia do plano] = true), e o dia antigo fica como estava. "Folga" não conta. */
+function theoryDone(sub, d) { if (getRec(d, sub.id).theory) return true; return Object.keys(intel.days).some(x => x > d && intel.days[x] && intel.days[x][sub.id] && intel.days[x][sub.id].late && intel.days[x][sub.id].late[d]); }
+function planLate(sub, iso) {
+  if (!sub.plan) return [];
+  const out = [], done = subjDoneUpTo(sub, iso), from = sub.countFrom || "";
+  Object.keys(sub.plan).sort().filter(d => d < iso && d >= from).forEach(d => {
+    const p = sub.plan[d], th = p[2] && !/^Folga/.test(p[2]) ? p[2] : "";
+    const n = p[0] > 0 ? Math.min(p[0], Math.max(0, expectedUpTo(sub, d) - done)) : 0, thLate = !!th && !theoryDone(sub, d);
+    if (n > 0 || thLate) out.push({ d, n, items: p[1], theory: thLate ? th : "" });
+  });
+  return out;
+}
 function planFor(sub, iso) {
   if (sub.plan) { const p = sub.plan[iso]; return p ? { qty: p[0], items: p[1], theory: p[2] } : null; }
   const t = goalTarget(sub, iso); if (!t) return null;
@@ -2790,7 +2807,9 @@ function stopTimer(silent) { const t = intel.timer; if (!t) return; imPauseMark(
   { const sb = intel.subjects.find(x => x.id === t.sid); actLog("inteligencia", "sub:" + t.sid, "Estudo · " + (sb ? sb.name : "matéria"), t.startedAt, Date.now()); } intel.timer = null; if (!silent) saveIntel(); }
 
 function subjTask(sub, iso) {
-  const p = planFor(sub, iso); if (!p) return null;
+  const p0 = planFor(sub, iso);
+  if (!p0) { const late = iso === todayISO() ? planLate(sub, iso) : []; if (!late.length) return null; return { done: 0, total: 1, complete: false, label: "Atrasado", sub: "Atrasado: " + late.map(x => fmtDate(x.d).slice(0, 5) + " (" + [x.theory ? "teoria" : "", x.n ? x.n + " " + unitWord(sub, x.n) : ""].filter(Boolean).join(" e ") + ")").join(", ") }; }
+  const p = p0;
   if (p.doneAll) return { done: 1, total: 1, complete: true, label: "Concluído", sub: "Total da matéria concluído." };
   const r = getRec(iso, sub.id);
   const needCount = p.qty > 0, needTheory = !!p.theory;
@@ -2802,7 +2821,9 @@ function subjTask(sub, iso) {
   const parts = [];
   if (p.theory) parts.push((/^(Folga|Revisão)/.test(p.theory) ? p.theory : "Teoria: " + p.theory) + (r.theory ? " (feita)" : ""));
   if (needCount) parts.push(sub.plan ? p.qty + " " + unitWord(sub, p.qty) + ": " + p.items : p.items);
-  return { done, total, complete, label, sub: parts.join(" · ") };
+  const late = iso === todayISO() ? planLate(sub, iso) : [];
+  if (late.length) parts.push("Atrasado: " + late.map(x => fmtDate(x.d).slice(0, 5) + " (" + [x.theory ? "teoria" : "", x.n ? x.n + " " + unitWord(sub, x.n) : ""].filter(Boolean).join(" e ") + ")").join(", "));
+  return { done, total, complete, label, sub: parts.join(" · "), late: late.length ? late.map(x => sub.name + ": " + [x.theory ? "teoria" : "", x.n ? x.n + " " + unitWord(sub, x.n) : ""].filter(Boolean).join(" e ") + " de " + fmtDate(x.d).slice(0, 5)) : null };
 }
 
 function intelTasks() {
@@ -2815,7 +2836,7 @@ function intelTasks() {
   // as matérias continuam aparecendo com a contagem do dia (feitos e em atraso) até completar; a regra de conclusão do bloco (XP, quadro) é só a das horas
   intel.subjects.forEach(s => {
     const t = subjTask(s, iso); if (!t) return;
-    tasks.push({ id: "task-" + s.id, title: s.name, label: t.label, sub: t.sub, pct: t.total ? t.done / t.total : 0, complete: t.complete, go: () => enterIntel("estudo", s.id) });
+    tasks.push({ id: "task-" + s.id, title: s.name, label: t.label, sub: t.sub, pct: t.total ? t.done / t.total : 0, complete: t.complete, partial: t.complete && t.late ? t.late : null, go: () => enterIntel("estudo", s.id) });
   });
   return { tasks };
 }
@@ -2938,19 +2959,35 @@ function buildSubjCard(s, n, iso) {
     card.append(lv, tot);
   }
 
-  // plano do dia
-  const p = planFor(s, iso), r = getRec(iso, s.id);
-  if (p) {
+  // plano do dia (hoje: com o que ficou para trás nos dias anteriores, antes)
+  const p = planFor(s, iso), r = getRec(iso, s.id), late = iso === today ? planLate(s, iso) : [];
+  if (p || late.length) {
     const pl = el("div", "plan");
     pl.appendChild(el("span", "plan-t", "Plano do dia"));
-    if (p.doneAll) pl.appendChild(el("p", "plan-items", "Total concluído. Ajuste o plano em Matérias se quiser continuar."));
-    if (p.qty > 0) pl.appendChild(el("p", "plan-items", p.items));
-    if (p.theory) {
-      const lab = el("label", "theory"); lab.htmlFor = "th-" + s.id;
-      const cb = el("input"); cb.type = "checkbox"; cb.id = "th-" + s.id; cb.checked = !!r.theory;
-      cb.addEventListener("change", () => { dayRec(iso, s.id).theory = cb.checked; saveIntel(); renderIntel(); });
-      lab.append(cb, el("span", null, /^(Folga|Revisão)/.test(p.theory) ? p.theory : "Teoria: " + p.theory));
-      pl.appendChild(lab);
+    late.forEach(x => {
+      const lw = el("div", "plan-late"); lw.id = "late-" + s.id + "-" + x.d;
+      lw.appendChild(el("span", "plan-late-t", "Atrasado de " + fmtDate(x.d).slice(0, 5)));
+      if (x.n) lw.appendChild(el("p", "plan-items", x.n + " " + unitWord(s, x.n) + ": " + x.items));
+      if (x.theory) {
+        const lab = el("label", "theory"); lab.htmlFor = "thl-" + s.id + "-" + x.d;
+        const cb = el("input"); cb.type = "checkbox"; cb.id = "thl-" + s.id + "-" + x.d;
+        cb.addEventListener("change", () => { const rr = dayRec(iso, s.id); rr.late = Object.assign({}, rr.late, { [x.d]: cb.checked }); if (!cb.checked) delete rr.late[x.d]; saveIntel(); renderIntel(); });
+        lab.append(cb, el("span", null, /^Revisão/.test(x.theory) ? x.theory : "Teoria: " + x.theory));
+        lw.appendChild(lab);
+      }
+      pl.appendChild(lw);
+    });
+    if (late.length && p) pl.appendChild(el("span", "plan-late-t", "Hoje"));
+    if (p) {
+      if (p.doneAll) pl.appendChild(el("p", "plan-items", "Total concluído. Ajuste o plano em Matérias se quiser continuar."));
+      if (p.qty > 0) pl.appendChild(el("p", "plan-items", p.items));
+      if (p.theory) {
+        const lab = el("label", "theory"); lab.htmlFor = "th-" + s.id;
+        const cb = el("input"); cb.type = "checkbox"; cb.id = "th-" + s.id; cb.checked = !!r.theory;
+        cb.addEventListener("change", () => { dayRec(iso, s.id).theory = cb.checked; saveIntel(); renderIntel(); });
+        lab.append(cb, el("span", null, /^(Folga|Revisão)/.test(p.theory) ? p.theory : "Teoria: " + p.theory));
+        pl.appendChild(lab);
+      }
     }
     card.appendChild(pl);
   }

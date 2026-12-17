@@ -80,6 +80,8 @@ main { max-width: 720px; margin: 0 auto; padding: 16px 16px calc(48px + env(safe
 .datebar input { font: 500 16px var(--font-body); color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); padding: 6px 8px; color-scheme: dark; }
 .datebar .hint { font-size: 13px; color: var(--muted); }
 .card { padding: 16px 14px 14px; display: grid; gap: 10px; }
+.ex-checks { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.ex-chk.on span { color: var(--muted); text-decoration: line-through; }
 .plan-late { display: grid; gap: 4px; padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px dashed var(--line); }
 .plan-late-t { font: 700 11px var(--font-display); letter-spacing: .08em; text-transform: uppercase; color: var(--warn); }
 .plan .plan-late-t:not(:first-child) { color: var(--accent); }
@@ -2728,14 +2730,75 @@ function goalFinish(sub, iso) {
 /* Atrasos do cronograma (sub.plan): teoria de dias anteriores não marcada e exercícios que a contagem total (com a de hoje)
    ainda não cobriu, do dia mais antigo para o mais novo. A teoria feita com atraso é marcada no registro do dia em que foi
    feita (rec.late[dia do plano] = true), e o dia antigo fica como estava. "Folga" não conta. */
+/* Cronograma exercício a exercício. Cada dia do plano vira uma lista de exercícios (key = "dia#posição"), na ordem do
+   texto ("C1, C2, C43" ou "Lista 1: 5, 2" ou "Lista 1: 5-8"). Feito = marcado (rec.marks do dia em que foi marcado) ou,
+   para contagens sem marca (dias antigos), os primeiros ainda não feitos na ordem. O contador do dia é o número de
+   exercícios feitos nele: avançar o contador marca o próximo na ordem (atrasados primeiro); marcar uma caixinha soma 1. */
+function planExParse(items, qty) {
+  const out = [];
+  String(items || "").split(/;|\n/).forEach(g => {
+    g = g.trim(); if (!g) return;
+    const m = g.match(/^([^:,]*?):\s*(.+)$/), pre = m ? m[1].trim() : "", rest = m ? m[2] : g;
+    rest.split(",").map(x => x.trim()).filter(Boolean).forEach(x => {
+      const r = x.match(/^(\D*?)(\d+)\s*[-–]\s*(\d+)$/);
+      if (r && +r[3] > +r[2] && +r[3] - +r[2] < 60) { for (let k = +r[2]; k <= +r[3]; k++) out.push((pre ? pre + " · " : "") + r[1] + k); }
+      else out.push(pre ? pre + " · " + x : x);
+    });
+  });
+  return out.length === qty ? out : null;
+}
+function planExList(sub) {
+  if (!sub.plan) return [];
+  const out = [];
+  Object.keys(sub.plan).sort().filter(d => !sub.countFrom || d >= sub.countFrom).forEach(d => {
+    const p = sub.plan[d], q = Math.max(0, p[0] || 0); if (!q) return;
+    const lb = planExParse(p[1], q) || Array.from({ length: q }, (_, k) => "Exercício " + (k + 1) + " de " + q);
+    lb.forEach((label, i) => out.push({ key: d + "#" + i, d, i, label }));
+  });
+  return out;
+}
+function planExDone(sub) {
+  const list = planExList(sub), done = new Set(); let implicit = 0;
+  Object.keys(intel.days).sort().forEach(d => {
+    if (sub.countFrom && d < sub.countFrom) return; const r = intel.days[d] && intel.days[d][sub.id]; if (!r) return;
+    if (Array.isArray(r.marks)) { r.marks.forEach(k => done.add(k)); implicit += Math.max(0, (r.count || 0) - r.marks.length); } else implicit += r.count || 0;
+  });
+  for (const x of list) { if (implicit <= 0) break; if (!done.has(x.key)) { done.add(x.key); implicit--; } }
+  return done;
+}
+// marca/desmarca um exercício (iso = o dia de hoje, onde a marca fica)
+function planExToggle(sub, key, on, iso) {
+  if (on) { const r = dayRec(iso, sub.id); r.marks = (r.marks || []).filter(k => k !== key).concat(key); r.count = (r.count || 0) + 1; }
+  else {
+    const d = Object.keys(intel.days).sort().reverse().find(x => { const r = intel.days[x][sub.id]; return r && Array.isArray(r.marks) && r.marks.includes(key); });
+    if (d) { const r = intel.days[d][sub.id]; r.marks = r.marks.filter(k => k !== key); r.count = Math.max(0, (r.count || 0) - 1); }
+    else { // feito sem marca (contagem antiga): tira 1 da contagem mais recente que tinha feitos sem marca
+      const d2 = Object.keys(intel.days).sort().reverse().find(x => { const r = intel.days[x][sub.id]; return r && (r.count || 0) > ((r.marks || []).length); });
+      if (d2) intel.days[d2][sub.id].count--;
+    }
+  }
+  saveIntel();
+}
+// contador do dia: subir marca os próximos na ordem; descer desmarca os últimos marcados hoje
+function planExSetCount(sub, v, iso) {
+  const r = dayRec(iso, sub.id); v = Math.max(0, Math.round(v) || 0);
+  let cur = r.count || 0;
+  if (v > cur) {
+    const done = planExDone(sub), next = planExList(sub).filter(x => !done.has(x.key)).slice(0, v - cur).map(x => x.key);
+    r.marks = (r.marks || []).concat(next); r.count = v; // o que passar do cronograma conta só no número
+  } else if (v < cur) {
+    const m = r.marks || []; r.marks = m.slice(0, Math.max(0, Math.min(v, m.length - (cur - v)))); r.count = v;
+  }
+  saveIntel();
+}
 function theoryDone(sub, d) { if (getRec(d, sub.id).theory) return true; return Object.keys(intel.days).some(x => x > d && intel.days[x] && intel.days[x][sub.id] && intel.days[x][sub.id].late && intel.days[x][sub.id].late[d]); }
 function planLate(sub, iso) {
   if (!sub.plan) return [];
-  const out = [], done = subjDoneUpTo(sub, iso), from = sub.countFrom || "";
+  const out = [], from = sub.countFrom || "", done = planExDone(sub), list = planExList(sub);
   Object.keys(sub.plan).sort().filter(d => d < iso && d >= from).forEach(d => {
     const p = sub.plan[d], th = p[2] && !/^Folga/.test(p[2]) ? p[2] : "";
-    const n = p[0] > 0 ? Math.min(p[0], Math.max(0, expectedUpTo(sub, d) - done)) : 0, thLate = !!th && !theoryDone(sub, d);
-    if (n > 0 || thLate) out.push({ d, n, items: p[1], theory: thLate ? th : "" });
+    const all = list.filter(x => x.d === d), ex = all.filter(x => !done.has(x.key)), thLate = !!th && !theoryDone(sub, d);
+    if (ex.length || thLate) out.push({ d, n: ex.length, ex, all, done, items: p[1], theory: thLate ? th : "" });
   });
   return out;
 }
@@ -2813,10 +2876,12 @@ function subjTask(sub, iso) {
   if (p.doneAll) return { done: 1, total: 1, complete: true, label: "Concluído", sub: "Total da matéria concluído." };
   const r = getRec(iso, sub.id);
   const needCount = p.qty > 0, needTheory = !!p.theory;
-  const done = (needCount ? Math.min(r.count, p.qty) : 0) + (needTheory && r.theory ? 1 : 0);
+  // cronograma: conta os exercícios de hoje que estão feitos (marcados ou na ordem); meta própria: o número do dia
+  const cnt = sub.plan && needCount ? (() => { const dn = planExDone(sub); return planExList(sub).filter(x => x.d === iso && dn.has(x.key)).length; })() : (r.count || 0);
+  const done = (needCount ? Math.min(cnt, p.qty) : 0) + (needTheory && r.theory ? 1 : 0);
   const total = (needCount ? p.qty : 0) + (needTheory ? 1 : 0);
-  const complete = (!needCount || r.count >= p.qty) && (!needTheory || r.theory);
-  let label = needCount ? Math.min(r.count, p.qty) + "/" + p.qty : (r.theory ? "Feita" : (p.theory.match(/^(Folga|Revisão)/) || ["Teoria"])[0]);
+  const complete = (!needCount || cnt >= p.qty) && (!needTheory || r.theory);
+  let label = needCount ? Math.min(cnt, p.qty) + "/" + p.qty : (r.theory ? "Feita" : (p.theory.match(/^(Folga|Revisão)/) || ["Teoria"])[0]);
   if (complete) label = "Concluído";
   const parts = [];
   if (p.theory) parts.push((/^(Folga|Revisão)/.test(p.theory) ? p.theory : "Teoria: " + p.theory) + (r.theory ? " (feita)" : ""));
@@ -2839,6 +2904,18 @@ function intelTasks() {
     tasks.push({ id: "task-" + s.id, title: s.name, label: t.label, sub: t.sub, pct: t.total ? t.done / t.total : 0, complete: t.complete, partial: t.complete && t.late ? t.late : null, go: () => enterIntel("estudo", s.id) });
   });
   return { tasks };
+}
+
+// caixinhas dos exercícios (done: os já feitos)
+function exChecks(s, list, done, iso) {
+  const w = el("div", "ex-checks");
+  list.forEach(x => {
+    const lab = el("label", "theory ex-chk" + (done.has(x.key) ? " on" : "")), id = "exk-" + s.id + "-" + x.key.replace("#", "-"); lab.htmlFor = id;
+    const cb = el("input"); cb.type = "checkbox"; cb.id = id; cb.checked = done.has(x.key);
+    cb.addEventListener("change", () => { planExToggle(s, x.key, cb.checked, iso); renderIntel(); const n = document.getElementById(id); if (n) n.focus({ preventScroll: true }); });
+    lab.append(cb, el("span", null, x.label)); w.appendChild(lab);
+  });
+  return w;
 }
 
 /* ---------- Inteligência: telas ---------- */
@@ -2967,7 +3044,7 @@ function buildSubjCard(s, n, iso) {
     late.forEach(x => {
       const lw = el("div", "plan-late"); lw.id = "late-" + s.id + "-" + x.d;
       lw.appendChild(el("span", "plan-late-t", "Atrasado de " + fmtDate(x.d).slice(0, 5)));
-      if (x.n) lw.appendChild(el("p", "plan-items", x.n + " " + unitWord(s, x.n) + ": " + x.items));
+      if (x.n) lw.appendChild(exChecks(s, x.all, x.done, iso)); // o dia inteiro, com os já feitos riscados (dá para desmarcar)
       if (x.theory) {
         const lab = el("label", "theory"); lab.htmlFor = "thl-" + s.id + "-" + x.d;
         const cb = el("input"); cb.type = "checkbox"; cb.id = "thl-" + s.id + "-" + x.d;
@@ -2980,7 +3057,10 @@ function buildSubjCard(s, n, iso) {
     if (late.length && p) pl.appendChild(el("span", "plan-late-t", "Hoje"));
     if (p) {
       if (p.doneAll) pl.appendChild(el("p", "plan-items", "Total concluído. Ajuste o plano em Matérias se quiser continuar."));
-      if (p.qty > 0) pl.appendChild(el("p", "plan-items", p.items));
+      if (p.qty > 0) {
+        if (s.plan && iso === today) { const dn = planExDone(s), lst = planExList(s).filter(x => x.d === iso); if (!planExParse(p.items, p.qty)) pl.appendChild(el("p", "plan-items", p.items)); pl.appendChild(exChecks(s, lst, dn, iso)); }
+        else pl.appendChild(el("p", "plan-items", p.items));
+      }
       if (p.theory) {
         const lab = el("label", "theory"); lab.htmlFor = "th-" + s.id;
         const cb = el("input"); cb.type = "checkbox"; cb.id = "th-" + s.id; cb.checked = !!r.theory;
@@ -3000,7 +3080,8 @@ function buildSubjCard(s, n, iso) {
   const minus = el("button", "step", "−"); minus.type = "button"; minus.id = "cm-" + s.id; minus.setAttribute("aria-label", "Diminuir");
   const inp = el("input", "count-in"); inp.id = "cnt-" + s.id; inp.inputMode = "numeric"; inp.value = String(r.count || 0);
   const plus = el("button", "step", "+"); plus.type = "button"; plus.id = "cp-" + s.id; plus.setAttribute("aria-label", "Aumentar");
-  const setCount = v => { dayRec(iso, s.id).count = Math.max(0, Math.round(v) || 0); saveIntel(); renderIntel(); };
+  // cronograma: o contador marca os exercícios na ordem (atrasados primeiro)
+  const setCount = v => { if (s.plan && iso === today) planExSetCount(s, v, iso); else { dayRec(iso, s.id).count = Math.max(0, Math.round(v) || 0); saveIntel(); } renderIntel(); };
   minus.addEventListener("click", () => setCount((r.count || 0) - 1));
   plus.addEventListener("click", () => setCount((r.count || 0) + 1));
   inp.addEventListener("change", () => setCount(parseNum(inp.value) || 0));

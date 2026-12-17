@@ -107,11 +107,16 @@ main { max-width: 720px; margin: 0 auto; padding: 16px 16px calc(48px + env(safe
 .last { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .last b { color: var(--ink); font-weight: 600; }
 .inputs { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; }
+.sets-grid { display: grid; gap: 6px; }
+.set-row { display: grid; grid-template-columns: 44px 1fr 1fr; gap: 8px; align-items: center; }
+.set-hd span { font: 600 11px var(--font-display); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.set-n { font: 700 16px var(--font-display); color: var(--accent); text-align: center; }
+.set-add { justify-self: start; }
 .field { display: grid; gap: 4px; }
 .field label { font: 600 12px var(--font-display); color: var(--muted); text-transform: uppercase; letter-spacing: .1em; }
-.field input { width: 100%; font: 600 20px var(--font-body); font-variant-numeric: tabular-nums; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); padding: 8px 10px; }
-.field input:focus { border-color: var(--accent); box-shadow: 0 0 12px rgba(166, 107, 255, .4); outline: none; }
-.field input:disabled { opacity: .55; }
+.field input, .set-row input { width: 100%; font: 600 20px var(--font-body); font-variant-numeric: tabular-nums; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); padding: 8px 10px; min-width: 0; }
+.field input:focus, .set-row input:focus { border-color: var(--accent); box-shadow: 0 0 12px rgba(166, 107, 255, .4); outline: none; }
+.field input:disabled, .set-row input:disabled { opacity: .55; }
 input:focus-visible, button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 details summary { cursor: pointer; font: 600 14px var(--font-display); letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
 .hist { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -1002,7 +1007,23 @@ function todayDate() { const [y, m, d] = todayISO().split("-").map(Number); retu
 function fmtDate(iso) { const [y, m, d] = iso.split("-"); return d + "/" + m + "/" + y.slice(2); }
 function parseNum(v) { if (v == null) return null; const s = String(v).trim().replace(",", "."); if (s === "") return null; const n = Number(s); return isFinite(n) && n >= 0 ? n : null; }
 function fmtNum(n) { return n == null ? "" : String(n).replace(".", ","); }
+/* Registro por série: e.s = [{ kg, reps }, ...]. Os campos de antes (kg, sets, reps) continuam, calculados das séries,
+   para histórico, gráficos, XP e "suba a carga": sets = séries com carga e reps; kg = a maior carga; reps = o menor número
+   de reps nas séries com essa carga (todas chegaram ao topo da faixa?). */
+function exSetsOf(e) { if (!e) return []; if (Array.isArray(e.s)) return e.s; if (e.kg == null && e.reps == null && e.sets == null) return []; return Array.from({ length: Math.max(1, Math.round(e.sets || 1)) }, () => ({ kg: e.kg, reps: e.reps })); }
+function exSummary(rows) {
+  const full = rows.filter(r => r && r.kg != null && r.reps != null), any = rows.filter(r => r && (r.kg != null || r.reps != null));
+  if (!any.length) return null;
+  const kgs = any.filter(r => r.kg != null).map(r => r.kg), kg = kgs.length ? Math.max(...kgs) : null;
+  const top = any.filter(r => r.reps != null && (kg == null || r.kg === kg)), reps = top.length ? Math.min(...top.map(r => r.reps)) : (any.some(r => r.reps != null) ? Math.min(...any.filter(r => r.reps != null).map(r => r.reps)) : null);
+  return { kg, sets: full.length || null, reps, s: rows.map(r => ({ kg: r && r.kg != null ? r.kg : null, reps: r && r.reps != null ? r.reps : null })) };
+}
 function entryText(e, id) {
+  if (e && Array.isArray(e.s)) {
+    const ld = id ? fLoad(id) : null, rows = e.s.filter(r => r.kg != null || r.reps != null);
+    if (!rows.length) return "—";
+    return rows.map(r => (r.kg != null ? fmtNum(r.kg) + " kg" : "—") + " × " + (r.reps != null ? fmtNum(r.reps) : "—")).join(" · ") + (ld && ld.side ? " (por lado)" : "");
+  }
   const parts = [];
   if (e.kg != null) { const ld = id ? fLoad(id) : null; parts.push(fmtNum(e.kg) + " kg" + (ld && ld.side ? " por lado" : "")); }
   if (e.sets != null && e.reps != null) parts.push(fmtNum(e.sets) + " × " + fmtNum(e.reps) + " reps");
@@ -1119,15 +1140,7 @@ function buildCard(ex, n) {
 
   const last = document.createElement("div"); last.className = "last"; last.dataset.role = "last";
 
-  const inputs = document.createElement("div"); inputs.className = "inputs";
-  ["kg", "sets", "reps"].forEach(k => {
-    const f = document.createElement("div"); f.className = "field";
-    const l = document.createElement("label"); l.htmlFor = ex.id + "-" + k; l.textContent = { kg: "Carga (kg)", sets: "Séries", reps: "Reps" }[k];
-    const inp = document.createElement("input"); inp.id = ex.id + "-" + k; inp.inputMode = k === "kg" ? "decimal" : "numeric";
-    inp.autocomplete = "off"; inp.placeholder = "—"; inp.disabled = !state.canWrite; inp.dataset.field = k;
-    inp.addEventListener("input", () => onEdit(ex, k, inp.value));
-    f.append(l, inp); inputs.appendChild(f);
-  });
+  const inputs = document.createElement("div"); inputs.className = "sets-grid"; inputs.dataset.role = "sets";
 
   const det = document.createElement("details");
   const sum = document.createElement("summary"); sum.dataset.role = "sum";
@@ -1174,17 +1187,47 @@ function fillLoad(card, ex) {
 
 // séries do plano ("3" ou "3–4": vale o primeiro número)
 function exPlanSets(ex) { const m = String(ex.sets ?? "").match(/\d+/); return m ? parseInt(m[0], 10) : 0; }
-function exFull(ex, e) { return !!(e && e.kg != null && e.reps != null && e.sets != null && e.sets >= exPlanSets(ex)); }
+function exFull(ex, e) { if (e && Array.isArray(e.s)) { const n = e.s.filter(r => r.kg != null && r.reps != null).length; return n > 0 && n >= exPlanSets(ex); } return !!(e && e.kg != null && e.reps != null && e.sets != null && e.sets >= exPlanSets(ex)); }
+// séries a mais que a pessoa abriu além das do plano (só na tela, até preencher)
+const fExtraRows = {};
+function fillSets(card, ex, cur, prev) {
+  const box = card.querySelector('[data-role="sets"]'); if (!box) return;
+  const rows = exSetsOf(cur), pr = prev ? exSetsOf(prev.e) : [], plan = exPlanSets(ex) || 3;
+  const n = Math.max(plan, rows.length) + (fExtraRows[ex.id] || 0);
+  // não refaz os campos enquanto a pessoa digita num deles (só atualiza os outros)
+  const act = document.activeElement, typing = act && box.contains(act);
+  if (!typing || box.querySelectorAll(".set-row:not(.set-hd)").length !== n) {
+    const keep = typing ? act.id : null;
+    box.innerHTML = "";
+    const hd = el("div", "set-row set-hd"); hd.append(el("span", null, "Série"), el("span", null, "Carga (kg)"), el("span", null, "Reps")); box.appendChild(hd);
+    for (let i = 0; i < n; i++) {
+      const row = el("div", "set-row"); row.appendChild(el("span", "set-n", String(i + 1)));
+      ["kg", "reps"].forEach(k => {
+        const inp = el("input"); inp.id = ex.id + "-" + k + "-" + i; inp.inputMode = k === "kg" ? "decimal" : "numeric"; inp.autocomplete = "off";
+        inp.setAttribute("aria-label", (k === "kg" ? "Carga em kg" : "Repetições") + " da série " + (i + 1));
+        inp.placeholder = pr[i] && pr[i][k] != null ? fmtNum(pr[i][k]) : (pr.length && pr[pr.length - 1][k] != null ? fmtNum(pr[pr.length - 1][k]) : "—");
+        inp.disabled = !state.canWrite; inp.dataset.set = i; inp.dataset.field = k;
+        inp.addEventListener("input", () => onEdit(ex, k, inp.value, i));
+        row.appendChild(inp);
+      });
+      box.appendChild(row);
+    }
+    const add = el("button", "linkbtn set-add", "+ série"); add.type = "button"; add.id = "addset-" + ex.id; add.disabled = !state.canWrite;
+    add.addEventListener("click", () => { fExtraRows[ex.id] = (fExtraRows[ex.id] || 0) + 1; fillCard(card, ex); const f = document.getElementById(ex.id + "-kg-" + (n)); if (f) f.focus(); });
+    box.appendChild(add);
+    if (keep) { const k = document.getElementById(keep); if (k) k.focus(); }
+  }
+  box.querySelectorAll("input[data-field]").forEach(inp => {
+    inp.disabled = !state.canWrite; if (document.activeElement === inp) return;
+    const r = rows[+inp.dataset.set]; inp.value = r && r[inp.dataset.field] != null ? fmtNum(r[inp.dataset.field]) : "";
+  });
+}
 function fillCard(card, ex) {
   const cur = state.logs[state.date] && state.logs[state.date].e && state.logs[state.date].e[ex.id];
   card.classList.toggle("ex-ok", exFull(ex, cur));
-  card.querySelectorAll("input[data-field]").forEach(inp => {
-    inp.disabled = !state.canWrite;
-    if (document.activeElement === inp) return;
-    inp.value = cur ? fmtNum(cur[inp.dataset.field]) : "";
-  });
   const all = entriesFor(ex.id);
   const prev = all.find(x => x.date < state.date);
+  fillSets(card, ex, cur, prev);
   const last = card.querySelector('[data-role="last"]');
   last.textContent = "";
   if (prev) {
@@ -1216,15 +1259,19 @@ function refreshCards() {
   w.ex.forEach(ex => { const c = document.getElementById("card-" + ex.id); if (c) fillCard(c, ex); });
 }
 
-function onEdit(ex, field, raw) {
+function onEdit(ex, field, raw, i) {
   if (!state.canWrite) return;
   const date = state.date;
   const doc = state.logs[date] || { date, e: {} };
   if (!doc.e) doc.e = {};
-  const e = Object.assign({ kg: null, sets: null, reps: null }, doc.e[ex.id]);
-  e[field] = parseNum(raw);
-  if (e.kg == null && e.reps == null && e.sets == null) delete doc.e[ex.id]; else doc.e[ex.id] = e;
-  { const c = document.getElementById("card-" + ex.id); if (c) c.classList.toggle("ex-ok", exFull(ex, e)); }
+  // uma série: guarda a linha e recalcula carga, séries e reps do exercício
+  const rows = exSetsOf(doc.e[ex.id]).map(r => Object.assign({}, r));
+  while (rows.length <= i) rows.push({ kg: null, reps: null });
+  rows[i][field] = parseNum(raw);
+  while (rows.length && rows[rows.length - 1].kg == null && rows[rows.length - 1].reps == null) rows.pop();
+  const e = exSummary(rows);
+  if (!e) delete doc.e[ex.id]; else doc.e[ex.id] = e;
+  { const c = document.getElementById("card-" + ex.id); if (c) c.classList.toggle("ex-ok", !!e && exFull(ex, e)); }
   if (Object.keys(doc.e).length) state.logs[date] = doc; else delete state.logs[date];
   setStatus("Salvando…");
   clearTimeout(saveTimer);
@@ -7865,6 +7912,7 @@ function exLeftTxt(w, rec) {
   return w.ex.filter(x => !exFull(x, rec[x.id])).map(x => {
     const e = rec[x.id], ps = exPlanSets(x);
     if (!e || !exerciseDone(e)) return x.name;
+    if (Array.isArray(e.s)) return x.name + " (" + e.s.filter(r => r.kg != null && r.reps != null).length + " de " + ps + " séries completas)";
     if (e.sets != null && ps && e.sets < ps) return x.name + " (" + e.sets + " de " + ps + " séries)";
     return x.name + " (falta " + [e.kg == null ? "carga" : "", e.sets == null ? "séries" : "", e.reps == null ? "reps" : ""].filter(Boolean).join(", ") + ")";
   });

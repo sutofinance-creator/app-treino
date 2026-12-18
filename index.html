@@ -108,7 +108,13 @@ main { max-width: 720px; margin: 0 auto; padding: 16px 16px calc(48px + env(safe
 .last b { color: var(--ink); font-weight: 600; }
 .inputs { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; }
 .sets-grid { display: grid; gap: 6px; }
-.set-row { display: grid; grid-template-columns: 44px 1fr 1fr; gap: 8px; align-items: center; }
+.set-row { display: grid; grid-template-columns: 36px 1fr 1fr 46px; gap: 8px; align-items: center; }
+.set-ok { height: 46px; width: 46px; padding: 0; font: 700 20px var(--font-display); color: var(--muted); background: var(--surface-2); border: 1px solid var(--line); cursor: pointer; }
+.set-ok:disabled { opacity: .35; cursor: default; }
+.set-row.set-done .set-ok { color: #0b0712; background: var(--good); border-color: var(--good); box-shadow: 0 0 10px rgba(60, 240, 165, .45); }
+.set-row.set-done input { border-color: rgba(60, 240, 165, .55); color: var(--good); }
+.set-row.set-done input:disabled { opacity: 1; }
+.set-row.set-done .set-n { color: var(--good); }
 .set-hd span { font: 600 11px var(--font-display); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
 .set-n { font: 700 16px var(--font-display); color: var(--accent); text-align: center; }
 .set-add { justify-self: start; }
@@ -1016,7 +1022,7 @@ function exSummary(rows) {
   if (!any.length) return null;
   const kgs = any.filter(r => r.kg != null).map(r => r.kg), kg = kgs.length ? Math.max(...kgs) : null;
   const top = any.filter(r => r.reps != null && (kg == null || r.kg === kg)), reps = top.length ? Math.min(...top.map(r => r.reps)) : (any.some(r => r.reps != null) ? Math.min(...any.filter(r => r.reps != null).map(r => r.reps)) : null);
-  return { kg, sets: full.length || null, reps, s: rows.map(r => ({ kg: r && r.kg != null ? r.kg : null, reps: r && r.reps != null ? r.reps : null })) };
+  return { kg, sets: full.length || null, reps, s: rows.map(r => { const o = { kg: r && r.kg != null ? r.kg : null, reps: r && r.reps != null ? r.reps : null }; if (r && r.ok && o.kg != null && o.reps != null) o.ok = true; return o; }) };
 }
 function entryText(e, id) {
   if (e && Array.isArray(e.s)) {
@@ -1199,7 +1205,7 @@ function fillSets(card, ex, cur, prev) {
   if (!typing || box.querySelectorAll(".set-row:not(.set-hd)").length !== n) {
     const keep = typing ? act.id : null;
     box.innerHTML = "";
-    const hd = el("div", "set-row set-hd"); hd.append(el("span", null, "Série"), el("span", null, "Carga (kg)"), el("span", null, "Reps")); box.appendChild(hd);
+    const hd = el("div", "set-row set-hd"); hd.append(el("span", null, "Série"), el("span", null, "Carga (kg)"), el("span", null, "Reps"), el("span")); box.appendChild(hd);
     for (let i = 0; i < n; i++) {
       const row = el("div", "set-row"); row.appendChild(el("span", "set-n", String(i + 1)));
       ["kg", "reps"].forEach(k => {
@@ -1207,9 +1213,13 @@ function fillSets(card, ex, cur, prev) {
         inp.setAttribute("aria-label", (k === "kg" ? "Carga em kg" : "Repetições") + " da série " + (i + 1));
         inp.placeholder = pr[i] && pr[i][k] != null ? fmtNum(pr[i][k]) : (pr.length && pr[pr.length - 1][k] != null ? fmtNum(pr[pr.length - 1][k]) : "—");
         inp.disabled = !state.canWrite; inp.dataset.set = i; inp.dataset.field = k;
-        inp.addEventListener("input", () => onEdit(ex, k, inp.value, i));
+        inp.addEventListener("input", () => { onEdit(ex, k, inp.value, i); fSetBtn(row); });
         row.appendChild(inp);
       });
+      // registrar a série: trava carga e reps dela (toque de novo para editar)
+      const ok = el("button", "set-ok", "✓"); ok.type = "button"; ok.id = ex.id + "-ok-" + i; ok.dataset.set = i;
+      ok.addEventListener("click", () => onToggleSet(ex, i));
+      row.appendChild(ok);
       box.appendChild(row);
     }
     const add = el("button", "linkbtn set-add", "+ série"); add.type = "button"; add.id = "addset-" + ex.id; add.disabled = !state.canWrite;
@@ -1218,9 +1228,31 @@ function fillSets(card, ex, cur, prev) {
     if (keep) { const k = document.getElementById(keep); if (k) k.focus(); }
   }
   box.querySelectorAll("input[data-field]").forEach(inp => {
-    inp.disabled = !state.canWrite; if (document.activeElement === inp) return;
-    const r = rows[+inp.dataset.set]; inp.value = r && r[inp.dataset.field] != null ? fmtNum(r[inp.dataset.field]) : "";
+    const r = rows[+inp.dataset.set];
+    inp.disabled = !state.canWrite || !!(r && r.ok); if (document.activeElement === inp) return;
+    inp.value = r && r[inp.dataset.field] != null ? fmtNum(r[inp.dataset.field]) : "";
   });
+  box.querySelectorAll(".set-row:not(.set-hd)").forEach((row, i) => { const r = rows[i]; row.classList.toggle("set-done", !!(r && r.ok)); fSetBtn(row); });
+}
+// botão da série: só registra com carga e reps preenchidas; registrada, vira "editar"
+function fSetBtn(row) {
+  const b = row.querySelector(".set-ok"); if (!b) return;
+  const done = row.classList.contains("set-done"), n = +b.dataset.set + 1;
+  const filled = [...row.querySelectorAll("input[data-field]")].every(x => x.value.trim() !== "");
+  b.disabled = !state.canWrite || (!done && !filled);
+  b.setAttribute("aria-label", (done ? "Editar a série " : "Registrar a série ") + n);
+  b.setAttribute("aria-pressed", done ? "true" : "false");
+}
+function onToggleSet(ex, i) {
+  if (!state.canWrite) return;
+  const date = state.date, doc = state.logs[date] || { date, e: {} };
+  if (!doc.e) doc.e = {};
+  const rows = exSetsOf(doc.e[ex.id]).map(r => Object.assign({}, r)), r = rows[i];
+  if (!r || r.kg == null || r.reps == null) return;
+  if (r.ok) delete r.ok; else r.ok = true;
+  doc.e[ex.id] = exSummary(rows); state.logs[date] = doc;
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  clearTimeout(saveTimer); setStatus("Salvando…"); saveLogs(); refreshCards();
 }
 function fillCard(card, ex) {
   const cur = state.logs[state.date] && state.logs[state.date].e && state.logs[state.date].e[ex.id];
@@ -1267,6 +1299,7 @@ function onEdit(ex, field, raw, i) {
   // uma série: guarda a linha e recalcula carga, séries e reps do exercício
   const rows = exSetsOf(doc.e[ex.id]).map(r => Object.assign({}, r));
   while (rows.length <= i) rows.push({ kg: null, reps: null });
+  if (rows[i].ok) return; // série registrada: travada até tocar em editar
   rows[i][field] = parseNum(raw);
   while (rows.length && rows[rows.length - 1].kg == null && rows[rows.length - 1].reps == null) rows.pop();
   const e = exSummary(rows);

@@ -118,6 +118,9 @@ main { max-width: 720px; margin: 0 auto; padding: 16px 16px calc(48px + env(safe
 .set-hd span { font: 600 11px var(--font-display); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
 .set-n { font: 700 16px var(--font-display); color: var(--accent); text-align: center; }
 .set-add { justify-self: start; }
+.set-btns { display: flex; gap: 20px; justify-self: start; }
+.set-del:disabled { opacity: .35; cursor: default; }
+.set-del[hidden] { display: none; }
 .field { display: grid; gap: 4px; }
 .field label { font: 600 12px var(--font-display); color: var(--muted); text-transform: uppercase; letter-spacing: .1em; }
 .field input, .set-row input { width: 100%; font: 600 20px var(--font-body); font-variant-numeric: tabular-nums; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); padding: 8px 10px; min-width: 0; }
@@ -1224,7 +1227,15 @@ function fillSets(card, ex, cur, prev) {
     }
     const add = el("button", "linkbtn set-add", "+ série"); add.type = "button"; add.id = "addset-" + ex.id; add.disabled = !state.canWrite;
     add.addEventListener("click", () => { fExtraRows[ex.id] = (fExtraRows[ex.id] || 0) + 1; fillCard(card, ex); const f = document.getElementById(ex.id + "-kg-" + (n)); if (f) f.focus(); });
-    box.appendChild(add);
+    // tirar série: só a última linha extra e só se estiver vazia (série com valor ou registrada não sai)
+    const del = el("button", "linkbtn set-del", "− série"); del.type = "button"; del.id = "delset-" + ex.id;
+    del.addEventListener("click", () => {
+      const d = state.logs[state.date], now = exSetsOf(d && d.e && d.e[ex.id]);
+      const tot = Math.max(plan, now.length) + (fExtraRows[ex.id] || 0);
+      if (!fCanDelSet(ex, now, tot)) return;
+      fExtraRows[ex.id]--; fillCard(card, ex);
+    });
+    const btns = el("div", "set-btns"); btns.append(add, del); box.appendChild(btns);
     if (keep) { const k = document.getElementById(keep); if (k) k.focus(); }
   }
   box.querySelectorAll("input[data-field]").forEach(inp => {
@@ -1233,6 +1244,19 @@ function fillSets(card, ex, cur, prev) {
     inp.value = r && r[inp.dataset.field] != null ? fmtNum(r[inp.dataset.field]) : "";
   });
   box.querySelectorAll(".set-row:not(.set-hd)").forEach((row, i) => { const r = rows[i]; row.classList.toggle("set-done", !!(r && r.ok)); fSetBtn(row); });
+  const del = box.querySelector(".set-del");
+  if (del) {
+    del.hidden = !(fExtraRows[ex.id] > 0);
+    const can = fCanDelSet(ex, rows, box.querySelectorAll(".set-row:not(.set-hd)").length);
+    del.disabled = !state.canWrite || !can;
+    del.title = can ? "Tirar a última série (vazia)" : "A última série tem valores: apague carga e reps para poder tirá-la";
+  }
+}
+// a última linha só sai se for extra (adicionada no "+ série") e não tiver carga, reps nem registro
+function fCanDelSet(ex, rows, tot) {
+  if (!(fExtraRows[ex.id] > 0)) return false;
+  const r = rows[tot - 1];
+  return !(r && (r.ok || r.kg != null || r.reps != null));
 }
 // botão da série: só registra com carga e reps preenchidas; registrada, vira "editar"
 function fSetBtn(row) {

@@ -5903,6 +5903,7 @@ function loadFin() {
   try { const v = JSON.parse(localStorage.getItem(FIN_KEY)); fin = v && Array.isArray(v.tx) ? v : null; } catch (e) { fin = null; }
   if (!fin) fin = { version: 1, tx: [], rules: {}, invest: { ops: [], quotes: {}, token: "" }, habit: {} };
   fin.of = fin.of || {}; fin.rules = fin.rules || {}; fin.invest = fin.invest || { ops: [], quotes: {}, token: "" }; fin.invest.ops = fin.invest.ops || []; fin.invest.quotes = fin.invest.quotes || {}; fin.habit = fin.habit || {};
+  Object.keys(fin.rules).forEach(k => { const r = fin.rules[k]; if (r && r.item && TX_UUID.test(r.item)) r.item = ""; if (r && Array.isArray(r.split)) r.split.forEach(p => { if (p.item && TX_UUID.test(p.item)) p.item = ""; }); });
   finStampTx(true);
 }
 // added = dia em que o lançamento entrou no app; doneAt = dia em que foi classificado. Os de antes desta versão:
@@ -5911,6 +5912,8 @@ function finStampTx(load) {
   if (!fin) return;
   const today = todayISO(), mig = !fin.xpMig;
   fin.tx.forEach(t => {
+    // antes o código da conexão (Pluggy) ia no campo "o que foi comprado": passa para t.conn e o item fica com um palpite
+    if (t.item && TX_UUID.test(t.item)) { if (!t.conn) t.conn = t.item; t.item = t.status === "done" ? (guessItem(t) || t.cat || "") : ""; if (Array.isArray(t.split)) t.split.forEach(p => { if (p.item && TX_UUID.test(p.item)) p.item = p.cat || ""; }); }
     if (!t.added) t.added = mig ? (t.status === "done" ? t.date : today) : today;
     if (t.status === "done") { if (!t.doneAt) t.doneAt = mig ? t.date : today; } else if (t.doneAt) delete t.doneAt;
   });
@@ -6010,6 +6013,67 @@ function ruleHead(k) {
   const w = String(k || "").split(/\s+/).map(x => x.replace(/[^A-Z0-9]/gi, "").toUpperCase()).filter(Boolean);
   let i = 0; while (i < w.length && RULE_SKIP.has(w[i])) i++;
   return w[i] && w[i].length >= 4 ? w[i] : "";
+}
+/* Palpite do "o que foi comprado" pelo local (nome do estabelecimento) e pelo valor: 1) o item que você deu a uma compra
+   parecida (mesma palavra marcante no nome, valor mais próximo); 2) o tipo de lugar (café, mercado, posto…), com o valor
+   ajudando (mercado pequeno x compra do mês); 3) "Compra em <lugar>". */
+const TX_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TX_STOP = new Set("COMPRA DEBITO CREDITO PAGAMENTO PAGTO LTDA EIRELI COMERCIO SERVICOS SERVICO BRASIL TRANSFERENCIA ENVIADA RECEBIDA CARTAO LOJA PARCELA PARC JUROS VISA MASTER ELO SAO PAULO RIBEIRAO PRETO".split(" "));
+function txMerchant(t) { let x = String(t.desc || ""); if (x.includes("|")) x = x.split("|").pop(); return x.replace(/\*/g, " ").replace(/\s+/g, " ").trim(); }
+function titleCase(x) { return x.toLowerCase().replace(/(^|\s)(\S)/g, (m, a, b) => a + b.toUpperCase()).replace(/\s(E|De|Da|Do|Dos|Das)\s/g, m => m.toLowerCase()); }
+const ITEM_GUESS = [
+  [/IFOOD|RAPPI|UBER ?EATS|ZE DELIVERY|AIQFOME/, () => "Delivery de comida"],
+  [/\bUBER\b|\b99\b|99 ?APP|99POP|CABIFY|INDRIVE/, () => "Corrida de app"],
+  [/POSTO|COMBUST|SHELL|IPIRANGA|PETROBRAS|\bBR MANIA|\bALE\b/, v => v < 40 ? "Conveniência no posto" : "Combustível"],
+  [/ESTACION|PARKING|ZONA AZUL|ESTAPAR|SEM PARAR|CONECTCAR|VELOE|PEDAGIO/, () => "Estacionamento / pedágio"],
+  [/FARMAC|DROGA|RAIA|PAGUE MENOS|PANVEL|DROGASIL|SAO JOAO/, () => "Farmácia"],
+  [/SUPERMERC|MERCADO|ATACAD|ASSAI|CARREFOUR|PAO DE ACUCAR|HORTI|SACOLAO|\bOBA\b|SAVEGNAGO|DIA BRASIL|EMPORIO|MERCEARIA/, v => v >= 150 ? "Compras do mês no mercado" : v >= 50 ? "Compras da semana no mercado" : "Compras rápidas no mercado"],
+  [/PADARIA|PANIFIC|CONFEITAR|DOCERIA|COOKIE|BOLO/, v => v < 30 ? "Café e lanche na padaria" : "Compras na padaria"],
+  [/CAFE|COFFEE|STARBUCKS|CAFETERIA/, v => v < 35 ? "Café e lanche" : "Café / refeição"],
+  [/ACAI|SORVET|GELATO|PICOLE/, () => "Açaí / sorvete"],
+  [/PIZZ/, () => "Pizza"],
+  [/BURGER|HAMBURG|MC ?DONALD|BURGUER|BK\b|MADERO/, () => "Hambúrguer"],
+  [/SUSHI|TEMAKI|JAPONES|NIKKEI/, () => "Comida japonesa"],
+  [/CHURRASC|STEAK|GRILL|ESPETO/, () => "Churrasco / refeição"],
+  [/RESTAUR|LANCHON|LANCHES|COZINHA|SABOR|BISTRO|BAR\b|BOTECO|CHOPP|CERVEJ/, v => v < 25 ? "Lanche" : v < 70 ? "Refeição" : "Refeição / saída"],
+  [/NETFLIX|SPOTIFY|YOUTUBE|DISNEY|PRIME VIDEO|AMAZON PRIME|HBO|\bMAX\b|DEEZER|GLOBOPLAY|APPLE\.COM|ICLOUD|GOOGLE ONE|CHATGPT|OPENAI|ANTHROPIC|CLAUDE/, (v, n) => "Assinatura " + titleCase(((n.match(/NETFLIX|SPOTIFY|YOUTUBE|DISNEY|PRIME VIDEO|AMAZON PRIME|HBO|DEEZER|GLOBOPLAY|ICLOUD|GOOGLE ONE|CHATGPT|OPENAI|ANTHROPIC|CLAUDE/) || ["digital"])[0]))],
+  [/SMART ?FIT|BLUEFIT|ACADEMIA|GYM|CROSSFIT|SELFIT/, () => "Academia"],
+  [/PETZ|COBASI|PET ?SHOP|\bPET\b|VETERIN/, () => "Pet shop"],
+  [/SHOPEE|MERCADO ?LIVRE|MERCADOLIVRE|ALIEXPRESS|SHEIN|AMAZON|MAGALU|MAGAZINE LUIZA|AMERICANAS|KABUM/, () => "Compra online"],
+  [/\bCLARO\b|\bVIVO\b|\bTIM\b|\bOI\b/, () => "Conta de celular / internet"],
+  [/CINEMA|CINEMARK|INGRESSO|SYMPLA|EVENTIM|TEATRO/, () => "Cinema / evento"],
+  [/BARBEAR|BARBER|SALAO|CABELEIR|ESTETICA/, () => "Cabelo / beleza"],
+  [/LIVRARIA|LIVROS|SARAIVA|PAPELAR/, () => "Livros / papelaria"],
+  [/LAVANDER|LAVAJATO|LAVA JATO|LAVA RAPIDO/, () => "Lavanderia / lavagem"],
+  [/RENNER|RIACHUELO|\bC ?& ?A\b|CENTAURO|NETSHOES|ZARA|HERING|DECATHLON/, () => "Roupas / calçados"]
+];
+// o que a loja vende, quando o nome diz (GUSSON COOKIE E CAFE → "Cookie e café")
+const ITEM_WORDS = [[/\bCOOKIES?\b/, "Cookie"], [/\bCAFE\b|\bCOFFEE\b|CAFETERIA/, "Café"], [/\bACAI\b/, "Açaí"], [/PIZZ/, "Pizza"], [/\bPASTEL|PASTELARIA/, "Pastel"],
+  [/SORVET|GELATO/, "Sorvete"], [/\bBOLOS?\b/, "Bolo"], [/\bDOCES?\b|DOCERIA|BRIGADEIRO|CONFEITAR/, "Doces"], [/\bSUCOS?\b/, "Suco"], [/SUSHI|TEMAKI/, "Comida japonesa"],
+  [/BURGER|BURGUER|HAMBURG/, "Hambúrguer"], [/COXINHA|SALGAD/, "Salgados"], [/\bPAES?\b|PANIFIC/, "Pão"], [/CREPE/, "Crepe"], [/TAPIOCA/, "Tapioca"],
+  [/ESFIHA|ESFIRRA/, "Esfiha"], [/CHURROS/, "Churros"], [/BROWNIE/, "Brownie"], [/DONUT/, "Donut"], [/WAFFLE/, "Waffle"], [/\bPOKE\b/, "Poke"], [/CHOPP|CERVEJ/, "Cerveja"]];
+function guessItem(t) {
+  const m = txMerchant(t), v = Number(t.amount) || 0;
+  const n = String(m).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9& ]/g, " ").replace(/\s+/g, " ").trim(); if (!n) return "";
+  // 1) compra parecida que você já classificou: mesma palavra marcante no nome, valor mais próximo
+  const tok = n.split(/[^A-Z0-9]+/).filter(w => w.length >= 4 && !TX_STOP.has(w) && !/^\d+$/.test(w));
+  if (tok.length && fin) {
+    let best = null;
+    fin.tx.forEach(x => {
+      if (x.status !== "done" || x.kind !== "gasto" || !x.item || TX_UUID.test(x.item) || x === t) return;
+      const xt = new Set(normTxt(txMerchant(x)).split(/[^A-Z0-9]+/)), hit = tok.filter(w => xt.has(w)).length; if (!hit) return;
+      const dist = Math.abs(Math.log((x.amount || 1) / (v || 1)));
+      if (!best || hit > best.hit || (hit === best.hit && dist < best.dist)) best = { hit, dist, item: x.item };
+    });
+    if (best) return best.item;
+  }
+  // 2) o nome diz o que a loja vende
+  const ws = []; ITEM_WORDS.forEach(([re, w]) => { if (re.test(n) && !ws.includes(w) && ws.length < 3) ws.push(w); });
+  if (ws.length) { const low = ws.map((w, i) => i ? w.charAt(0).toLowerCase() + w.slice(1) : w).map(w => /^comida japonesa$/i.test(w) ? "comida japonesa" : w); return low.length > 1 ? low.slice(0, -1).join(", ") + " e " + low[low.length - 1] : low[0]; }
+  // 3) o tipo de lugar, com o valor ajudando
+  for (const [re, f] of ITEM_GUESS) if (re.test(n)) return f(v, n);
+  // 4) o nome do lugar
+  return "Compra em " + titleCase(m).slice(0, 60);
 }
 function suggestFor(t) {
   const k = ruleKey(t.desc);
@@ -6274,14 +6338,14 @@ async function syncOF() {
         bank: t.accountType === "CREDIT" ? "Cartão " + (t.accountName || "") : (t.accountName || ""),
         method: t.accountType === "CREDIT" ? "Cartão de Crédito" : (pmLabel(t.paymentMethod) || methodFrom(t.description)),
         source: "openfinance", status: "pending" };
-      if (t.itemId) o.item = t.itemId;
+      if (t.itemId) o.conn = t.itemId; // conexão (banco/corretora) de onde veio: não é o "o que foi comprado"
       if (t.currencyCode && t.currencyCode !== "BRL" && t.originalAmount != null) { o.cur = t.currencyCode; o.orig = Math.abs(t.originalAmount); if (t.converted === false) o.fxPending = true; }
       return o;
     });
     // conexão nova apareceu e ainda não há conta de investimentos escolhida: vê se é a corretora antes de importar
     const io = invOf(), novos = [...new Set((data.transactions || []).map(t => t.itemId).filter(Boolean))].filter(id => !(io.seen || []).includes(id));
     if (novos.length) { io.seen = (io.seen || []).concat(novos); if (!io.itemId && loggedIn()) { try { await syncInvest(); } catch (e) {} } }
-    const r = mergeTx(list.filter(t => !(io.itemId && t.item === io.itemId)));
+    const r = mergeTx(list.filter(t => !(io.itemId && (t.conn || t.item) === io.itemId)));
     if (knowsCur) fin.of.v = Math.max(fin.of.v || 1, 3);
     Object.assign(fin.of, { last: new Date().toISOString(), lastTo: data.to || todayISO(), err: "", lastAdded: r.added });
     if (typeof data.items === "number") fin.of.linked = data.items;
@@ -6333,7 +6397,7 @@ function invSetConn(it) {
   if (o.itemId !== it.id) { o.snaps = {}; o.moves = []; o.pos = []; delete o.movesTo; delete o.movesFrom; delete o.at; }
   o.itemId = it.id; o.name = invItemName(it); o.upd = Date.now(); o.err = "";
   // o que já tinha vindo dessa conta para os gastos sai de lá (era movimento interno da corretora)
-  const before = fin.tx.length; fin.tx = fin.tx.filter(t => t.item !== it.id); return before - fin.tx.length;
+  const before = fin.tx.length; fin.tx = fin.tx.filter(t => (t.conn || t.item) !== it.id); return before - fin.tx.length;
 }
 async function syncInvest() {
   if (!loggedIn() || invLoading) return null;
@@ -6807,7 +6871,12 @@ function backDaySection() {
   det.appendChild(go);
   return det;
 }
-function sugFields(t) { const dr = finUI.sugDraft[t.id]; return dr ? dr.fields : Object.assign(pickAll(suggestFor(t)), { split: undefined }); }
+function sugFields(t) {
+  const dr = finUI.sugDraft[t.id]; if (dr) return dr.fields;
+  const s = suggestFor(t), o = Object.assign(pickAll(s), { split: undefined });
+  if (o.kind === "gasto" && (!s.item || TX_UUID.test(s.item))) o.item = guessItem(t) || o.cat;
+  return o;
+}
 function sugSection(sug) {
   const skip = finUI.sugSkip, drafts = finUI.sugDraft, take = sug.filter(t => !skip[t.id]), out = sug.length - take.length, ned = take.filter(t => drafts[t.id]).length;
   const s = el("section", "guide sug-box"); s.id = "sug-box";
@@ -6991,6 +7060,7 @@ function txEditor(t, opts) {
     const s = suggestFor(t);
     if (s && s.split) { if (!d.split) { d.split = scaleSplit(s.split, t.amount); sugSplit = true; } }
     else if (s) Object.keys(pick(s)).forEach(k => { if (d[k] == null || d[k] === "") d[k] = s[k]; });
+    if (t.dir === "out" && (!d.item || TX_UUID.test(d.item))) { d.item = guessItem(t); d.itemGuess = true; }
   }
   if (draft && opts.initial) {
     const ini = opts.initial;
@@ -7037,6 +7107,7 @@ function txEditor(t, opts) {
       const grid = el("div", "inputs two");
       const fld = (k, label, ph, list) => { const f = el("div", "field"); const l = el("label", null, label); l.htmlFor = "f-" + k + "-" + t.id; const i = el("input"); i.id = "f-" + k + "-" + t.id; i.value = d[k] || ""; i.placeholder = ph; if (list) i.setAttribute("list", list); i.addEventListener("input", () => { d[k] = i.value; upd(); }); f.append(l, i); grid.appendChild(f); };
       if (d.kind === "gasto") fld("item", "O que foi comprado", "Ex.: compras da semana");
+      if (d.kind === "gasto" && d.itemGuess && t.status !== "done") grid.appendChild(el("p", "note muted span2", "\"O que foi comprado\" é um palpite pelo local e pelo valor da compra. Confira."));
       if (d.kind === "estorno") fld("item", "O que foi devolvido", "Ex.: corrida de Uber");
       fld("cat", d.kind === "receita" ? "Origem" : d.kind === "estorno" ? "Categoria da compra" : "Categoria", d.kind === "receita" ? "Ex.: Salário" : d.kind === "estorno" ? "Ex.: Transporte" : "Ex.: Mercado", "cat-list");
       box.appendChild(grid);

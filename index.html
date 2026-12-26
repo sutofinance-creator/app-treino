@@ -2965,9 +2965,16 @@ function actSessions() { if (!actlog) loadActLog(); return actlog.s.filter(x => 
 function imPauseMark(t, at) {
   try { const R = imR(), t0 = imT0(t), p = cyclePhase(t0, R, at); intel.ipause = Object.assign({}, intel.ipause, { [t.sid]: { day: todayISO(), off: cycPauseOff(p, t0, 0, at) } }); } catch (e) {}
 }
+/* De onde o bloco do método continua: do tempo já registrado hoje na matéria (venha de outra sessão, de outro aparelho
+   ou do ajuste de ±5 min). 33 min feitos num bloco de 90 → faltam 57. Parou numa pausa: a pausa acabou, começa bloco novo. */
+function imResumeOff(sid) {
+  const W = subjSec(todayISO(), sid); if (!(W > 0)) return 0;
+  const R = imR(), now = Date.now(), t0 = now - W * 1000, p = cyclePhase(t0, R, now);
+  return cycPauseOff(p, t0, 0, now);
+}
 function startTimer(sid) {
   cronAsk(); stSoundInit(); imLast = null; timersStopExcept("inteligencia"); if (intel.timer) stopTimer(true);
-  const fp = intel.ipause && intel.ipause[sid], off = fp && fp.day === todayISO() ? fp.off : 0;
+  const off = imResumeOff(sid);
   intel.timer = Object.assign({ sid, startedAt: Date.now() }, off ? { off } : {}); saveIntel();
 }
 function stopTimer(silent) { const t = intel.timer; if (!t) return; imPauseMark(t, Date.now()); addTime(t.startedAt, Date.now(), t.sid);

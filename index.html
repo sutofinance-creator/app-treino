@@ -861,6 +861,7 @@ input[aria-invalid="true"] { border-color: var(--bad) !important; }
 .xp-mod.st-ok { border-color: var(--good); }
 .xp-mod-st { font: 700 11px var(--font-display); letter-spacing: .08em; text-transform: uppercase; }
 .xp-mod-seq.ok { color: var(--good); }
+.xp-coins b { color: var(--warn); font-family: var(--font-display); letter-spacing: .04em; }
 .xp-mod.st-pen .xp-mod-st { color: var(--bad); } .xp-mod.st-pend .xp-mod-st { color: var(--warn); } .xp-mod.st-ok .xp-mod-st { color: var(--good); }
 .xp-mod-h { display: flex; align-items: center; gap: 8px; }
 .xp-mod-h .rt-ico, .xp-mod-h svg { width: 18px; height: 18px; flex: none; }
@@ -1064,26 +1065,69 @@ function defaultTab() {
   const w = dayWorkout(todayISO(), strengthDay(todayISO())); return w ? w.id : "guia";
 }
 
-function setStatus(text, cls) { const el = document.getElementById("status"); el.textContent = text; el.className = cls || ""; if (crumbMod) { clearTimeout(crumbT); crumbT = setTimeout(crumbSeq, 500); } }
+function setStatus(text, cls) { const el = document.getElementById("status"); el.textContent = text; el.className = cls || ""; streakMemo = null; if (crumbMod) { clearTimeout(crumbT); crumbT = setTimeout(crumbSeq, 500); } }
 /* Sequência do módulo: dias seguidos com o mínimo do dia batido (o mesmo mínimo do XP e da penalidade).
    Dia sem nada a fazer no módulo (sem treino marcado, sem ritual, dia sem trabalho, sem meta) não conta nem quebra.
-   Hoje, enquanto o mínimo não sai, também não quebra: a sequência vem até ontem e o dia de hoje entra quando o mínimo sair. */
-function modStreak(id, iso) {
-  const today = todayISO(), end = iso || today, out = { n: 0, today: false, open: false, none: false };
-  const st = xpStarts()[id]; if (!st) return out;
-  for (let d = end, g = 0; d >= st && g < 1500; d = addDaysISO(d, -1), g++) {
-    if (modUserOff(id, d)) continue;
-    let m = null; try { m = xpMod(id, d); } catch (e) {}
-    if (!m || m.txt == null) continue;
-    if (m.none) { if (d === end) out.none = true; continue; }
-    if (m.min) { out.n++; if (d === end) out.today = true; continue; }
-    if (d === end && end === today) { out.open = true; continue; }
-    break;
+   Hoje, enquanto o mínimo não sai, também não quebra: a sequência vem até ontem e o dia de hoje entra quando o mínimo sair.
+   Moedas (uma carteira para o app todo, a partir de COIN_FROM, começando com COIN_START):
+   - falta num módulo com sequência em andamento gasta 1 moeda e a sequência não quebra (o dia abonado não soma);
+   - só abona se for a 1ª falta do módulo na semana (segunda a domingo) e até a 4ª falta do módulo no mês; sem moeda, quebra;
+   - faltas de vários módulos no mesmo dia: as moedas vão primeiro para a sequência mais longa;
+   - ganha 1 moeda no dia com 100% em todos os módulos e nenhuma penalidade pendente (não pode sobrar nada). */
+const COIN_FROM = "2026-12-28", COIN_START = 4, COIN_WEEK = 1, COIN_MONTH = 4;
+var streakMemo = null;
+function streakSim() {
+  const today = todayISO();
+  if (streakMemo && streakMemo.today === today && Date.now() - streakMemo.at < 5000) return streakMemo;
+  const st = xpStarts(), ids = Object.keys(XP_NAMES).filter(id => st[id]);
+  const S = {}; ids.forEach(id => { S[id] = { n: 0, used: 0, h: {}, wk: {}, mo: {} }; });
+  let coins = COIN_START, prev = null; const log = [];
+  let d = ids.reduce((a, id) => !a || st[id] < a ? st[id] : a, null);
+  for (let g = 0; d && d <= today && g < 1500; d = addDaysISO(d, 1), g++) {
+    const mods = [], miss = [];
+    ids.forEach(id => {
+      if (d < st[id] || modUserOff(id, d)) return;
+      let m = null; try { m = xpMod(id, d); } catch (e) {}
+      if (!m || m.txt == null) return;
+      mods.push(Object.assign({ id, name: XP_NAMES[id] }, m));
+      const x = S[id];
+      if (m.none) { x.h[d] = { n: x.n, k: "none" }; return; }
+      if (m.min) { x.n++; x.h[d] = { n: x.n, k: "ok" }; return; }
+      if (d === today) { x.h[d] = { n: x.n, k: "open" }; return; }
+      const w = weekStart(d), mo = d.slice(0, 7); x.wk[w] = (x.wk[w] || 0) + 1; x.mo[mo] = (x.mo[mo] || 0) + 1;
+      miss.push(id);
+    });
+    miss.sort((a, b) => S[b].n - S[a].n).forEach(id => {
+      const x = S[id], w = x.wk[weekStart(d)], mo = x.mo[d.slice(0, 7)];
+      const why = d < COIN_FROM ? "" : !x.n ? "" : w > COIN_WEEK ? "2ª falta na semana" : mo > COIN_MONTH ? "mais de " + COIN_MONTH + " faltas no mês" : coins < 1 ? "sem moedas" : null;
+      if (why === null) { coins--; x.used++; x.h[d] = { n: x.n, k: "coin" }; log.push({ d, id, v: -1 }); }
+      else { x.h[d] = { n: 0, k: "break", why, was: x.n }; x.n = 0; x.used = 0; }
+    });
+    if (d >= COIN_FROM && mods.length) {
+      let pen = []; try { pen = penList(d, st, prev); } catch (e) {}
+      const full = mods.every(m => m.min && m.p >= 1) && pen.every(p => p.done);
+      if (full) { coins++; log.push({ d, v: 1 }); }
+    }
+    prev = mods;
   }
+  streakMemo = { today, at: Date.now(), S, coins, log };
+  return streakMemo;
+}
+function modStreak(id, iso) {
+  const today = todayISO(), end = iso || today, out = { n: 0, today: false, open: false, none: false, used: 0 };
+  let X; try { X = streakSim(); } catch (e) { return out; }
+  const x = X.S[id]; if (!x) return out;
+  // o último dia registrado até a data pedida
+  let h = x.h[end];
+  if (!h) { for (let d = addDaysISO(end, -1), g = 0; g < 60; d = addDaysISO(d, -1), g++) if (x.h[d]) { h = Object.assign({}, x.h[d], { k: "carry" }); break; } }
+  if (!h) return out;
+  out.n = h.n; out.today = h.k === "ok"; out.open = h.k === "open"; out.none = h.k === "none"; out.coin = h.k === "coin";
+  if (end === today) out.used = x.used;
   return out;
 }
+function coinToday() { const X = streakSim(), t = todayISO(); return X.log.some(e => e.d === t && e.v > 0); }
 function streakDays(n) { return n + (n === 1 ? " dia" : " dias"); }
-function streakWhy(S) { return S.today ? "hoje já conta" : S.open ? "falta o mínimo de hoje" : S.none ? "hoje sem mínimo" : ""; }
+function streakWhy(S) { return (S.today ? "hoje já conta" : S.open ? "falta o mínimo de hoje" : S.none ? "hoje sem mínimo" : "") + (S.used ? (S.today || S.open || S.none ? " · " : "") + S.used + (S.used === 1 ? " falta abonada" : " faltas abonadas") : ""); }
 var crumbMod = null, crumbT = 0;
 function crumbSet(label, id) { const c = document.getElementById("crumb"); c.textContent = label; crumbMod = id || null; crumbSeq(); }
 function crumbSeq() {
@@ -1093,7 +1137,8 @@ function crumbSeq() {
   if (q.parentNode !== c) c.appendChild(q);
   q.className = "seq-chip" + (S.today ? " ok" : S.n ? " on" : "");
   q.textContent = "Sequência " + S.n;
-  const w = streakWhy(S); q.title = streakDays(S.n) + " seguidos com o mínimo" + (w ? " · " + w : "");
+  const w = streakWhy(S); let mc = ""; try { mc = " · " + streakSim().coins + " moeda(s)"; } catch (e) {}
+  q.title = streakDays(S.n) + " seguidos com o mínimo" + (w ? " · " + w : "") + mc;
   q.setAttribute("aria-label", "Sequência: " + q.title);
 }
 
@@ -9413,6 +9458,8 @@ function xpCard() {
   info.appendChild(el("span", "xp-num", "Média dos níveis dos módulos"));
   const ganhou = T.mods.filter(m => m.xp > 0), sem = T.mods.filter(m => !(m.xp > 0));
   info.appendChild(el("span", "xp-sub", "Hoje: +" + T.xp.toLocaleString("pt-BR") + " XP" + (ganhou.length ? " em " + listPt(ganhou.map(m => m.name)) : "") + ". O dia vale até " + (XP_HOUR * T.dayH).toLocaleString("pt-BR") + " XP pelo tempo (100 por hora, em até " + fmtHours(T.dayH) + "), fora os bônus e os valores fixos de Graça, Economia e Estamina."));
+  { let X = null; try { X = streakSim(); } catch (e) {}
+    if (X) { const c = el("span", "xp-sub xp-coins"); c.id = "xp-coins"; c.append(el("b", null, "Moedas: " + X.coins), " · cada uma abona 1 falta na sequência de um módulo (1 por semana e até " + COIN_MONTH + " no mês em cada módulo). Ganha 1 moeda no dia com 100% em todos os módulos, sem penalidade pendente" + (coinToday() ? " · a de hoje já veio." : ".")); info.appendChild(c); } }
   if (sem.length) info.appendChild(el("span", "xp-sub muted", "Ainda sem XP hoje: " + sem.map(m => m.name + " (" + xpModWhy(m).toLowerCase() + ")").join("; ") + "."));
   top.append(badge, info); card.appendChild(top);
   // um nível por módulo

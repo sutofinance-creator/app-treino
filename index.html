@@ -1071,7 +1071,8 @@ function setStatus(text, cls) { const el = document.getElementById("status"); el
    Hoje, enquanto o mínimo não sai, também não quebra: a sequência vem até ontem e o dia de hoje entra quando o mínimo sair.
    Moedas (uma carteira para o app todo, a partir de COIN_FROM, começando com COIN_START):
    - falta num módulo com sequência em andamento gasta 1 moeda e a sequência não quebra (o dia abonado não soma);
-   - só abona se for a 1ª falta do módulo na semana (segunda a domingo) e até a 4ª falta do módulo no mês; sem moeda, quebra;
+   - só abona se for a 1ª falta do módulo na semana (segunda a domingo), até a 4ª falta do módulo no mês e sem falta no dia
+     anterior (2 faltas seguidas quebram, mesmo virando a semana, como domingo e segunda); sem moeda, quebra;
    - faltas de vários módulos no mesmo dia: as moedas vão primeiro para a sequência mais longa;
    - ganha 1 moeda no dia com 100% em todos os módulos e nenhuma penalidade pendente (não pode sobrar nada).
    Força: são 5 treinos por semana, então a sequência olha o treino feito (o mínimo do treino), não o calendário.
@@ -1116,8 +1117,8 @@ function streakSim() {
       miss.push(id);
     });
     miss.sort((a, b) => S[b].n - S[a].n).forEach(id => {
-      const x = S[id], w = x.wk[weekStart(d)], mo = x.mo[d.slice(0, 7)];
-      const why = d < COIN_FROM ? "" : !x.n ? "" : w > COIN_WEEK ? "2ª falta na semana" : mo > COIN_MONTH ? "mais de " + COIN_MONTH + " faltas no mês" : coins < 1 ? "sem moedas" : null;
+      const x = S[id], w = x.wk[weekStart(d)], mo = x.mo[d.slice(0, 7)], seq = x.lastMiss === addDaysISO(d, -1); x.lastMiss = d;
+      const why = d < COIN_FROM ? "" : !x.n ? "" : seq ? "2 faltas seguidas" : w > COIN_WEEK ? "2ª falta na semana" : mo > COIN_MONTH ? "mais de " + COIN_MONTH + " faltas no mês" : coins < 1 ? "sem moedas" : null;
       if (why === null) { coins--; x.used++; x.h[d] = { n: x.n, k: "coin" }; log.push({ d, id, v: -1 }); }
       else { x.h[d] = { n: 0, k: "break", why, was: x.n }; x.n = 0; x.used = 0; }
     });

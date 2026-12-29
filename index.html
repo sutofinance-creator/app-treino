@@ -227,6 +227,10 @@ button.cal-d:focus-visible { outline: 2px solid var(--accent); outline-offset: 1
 .home-btn { display: flex; align-items: center; gap: 10px; background: none; border: 0; padding: 0; margin: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; }
 .crumb { font-size: 15px; color: var(--muted); letter-spacing: .1em; }
 .crumb:empty { display: none; }
+.seq-chip { display: inline-block; margin-left: 10px; padding: 1px 7px; border: 1px solid var(--line); font: 700 11px var(--font-display); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); vertical-align: middle; white-space: nowrap; }
+.seq-chip.on { color: var(--accent); border-color: var(--accent); }
+.seq-chip.ok { color: var(--good); border-color: var(--good); }
+@media (max-width: 460px) { .seq-chip { margin-left: 6px; padding: 1px 5px; font-size: 10px; } }
 .mods { display: grid; gap: 14px; }
 @media (min-width: 640px) { .mods { grid-template-columns: 1fr 1fr; align-items: start; } }
 .module { display: grid; }
@@ -856,6 +860,7 @@ input[aria-invalid="true"] { border-color: var(--bad) !important; }
 .xp-mod.st-pend { border-color: var(--warn); }
 .xp-mod.st-ok { border-color: var(--good); }
 .xp-mod-st { font: 700 11px var(--font-display); letter-spacing: .08em; text-transform: uppercase; }
+.xp-mod-seq.ok { color: var(--good); }
 .xp-mod.st-pen .xp-mod-st { color: var(--bad); } .xp-mod.st-pend .xp-mod-st { color: var(--warn); } .xp-mod.st-ok .xp-mod-st { color: var(--good); }
 .xp-mod-h { display: flex; align-items: center; gap: 8px; }
 .xp-mod-h .rt-ico, .xp-mod-h svg { width: 18px; height: 18px; flex: none; }
@@ -1059,7 +1064,38 @@ function defaultTab() {
   const w = dayWorkout(todayISO(), strengthDay(todayISO())); return w ? w.id : "guia";
 }
 
-function setStatus(text, cls) { const el = document.getElementById("status"); el.textContent = text; el.className = cls || ""; }
+function setStatus(text, cls) { const el = document.getElementById("status"); el.textContent = text; el.className = cls || ""; if (crumbMod) { clearTimeout(crumbT); crumbT = setTimeout(crumbSeq, 500); } }
+/* Sequência do módulo: dias seguidos com o mínimo do dia batido (o mesmo mínimo do XP e da penalidade).
+   Dia sem nada a fazer no módulo (sem treino marcado, sem ritual, dia sem trabalho, sem meta) não conta nem quebra.
+   Hoje, enquanto o mínimo não sai, também não quebra: a sequência vem até ontem e o dia de hoje entra quando o mínimo sair. */
+function modStreak(id, iso) {
+  const today = todayISO(), end = iso || today, out = { n: 0, today: false, open: false, none: false };
+  const st = xpStarts()[id]; if (!st) return out;
+  for (let d = end, g = 0; d >= st && g < 1500; d = addDaysISO(d, -1), g++) {
+    if (modUserOff(id, d)) continue;
+    let m = null; try { m = xpMod(id, d); } catch (e) {}
+    if (!m || m.txt == null) continue;
+    if (m.none) { if (d === end) out.none = true; continue; }
+    if (m.min) { out.n++; if (d === end) out.today = true; continue; }
+    if (d === end && end === today) { out.open = true; continue; }
+    break;
+  }
+  return out;
+}
+function streakDays(n) { return n + (n === 1 ? " dia" : " dias"); }
+function streakWhy(S) { return S.today ? "hoje já conta" : S.open ? "falta o mínimo de hoje" : S.none ? "hoje sem mínimo" : ""; }
+var crumbMod = null, crumbT = 0;
+function crumbSet(label, id) { const c = document.getElementById("crumb"); c.textContent = label; crumbMod = id || null; crumbSeq(); }
+function crumbSeq() {
+  const c = document.getElementById("crumb"); if (!c || !crumbMod) return;
+  let S; try { S = modStreak(crumbMod); } catch (e) { return; }
+  let q = document.getElementById("crumb-seq"); if (!q) { q = document.createElement("span"); q.id = "crumb-seq"; }
+  if (q.parentNode !== c) c.appendChild(q);
+  q.className = "seq-chip" + (S.today ? " ok" : S.n ? " on" : "");
+  q.textContent = "Sequência " + S.n;
+  const w = streakWhy(S); q.title = streakDays(S.n) + " seguidos com o mínimo" + (w ? " · " + w : "");
+  q.setAttribute("aria-label", "Sequência: " + q.title);
+}
 
 function renderTabs() {
   const nav = document.getElementById("tabs");
@@ -3033,7 +3069,7 @@ function exChecks(s, list, done, iso) {
 function enterIntel(tab, focusSid) {
   if (!modAllowed("inteligencia")) { goHome(); return; }
   state.view = "intel"; document.body.dataset.view = "intel";
-  document.getElementById("crumb").textContent = "/ Inteligência";
+  crumbSet("/ Inteligência", "inteligencia");
   state.idate = todayISO();
   if (!intel) { state.itab = null; document.getElementById("tabs").innerHTML = ""; renderIntelSetup(); window.scrollTo(0, 0); return; }
   state.itab = INTEL_TABS.some(t => t.id === tab) ? tab : "estudo";
@@ -3234,15 +3270,14 @@ function renderIntelProgress(main) {
   const days = []; const base = todayDate();
   for (let i = 13; i >= 0; i--) { const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() - i); days.push(ymd(d)); }
   const rows = days.map(iso => ({ iso, sec: daySec(iso), goal: goalSec(iso) }));
-  let streak = 0;
-  for (let i = rows.length - 1; i >= 0; i--) { const r = rows[i]; if (r.sec >= r.goal) streak++; else if (r.iso === today) continue; else break; }
+  const streak = modStreak("inteligencia").n;
   const week = rows.slice(-7).reduce((a, r) => a + r.sec, 0);
   const met = rows.slice(-7).filter(r => r.sec >= r.goal).length;
   const sec = el("section", "guide");
   sec.appendChild(el("h3", null, "Últimos dias"));
   const tiles = el("div", "tiles tiles-3");
   const tile = (label, num, sub, mod) => { const t = el("div", "tile" + (mod ? " " + mod : "")); t.append(el("span", "tile-label", label), el("span", "tile-num", String(num)), el("span", "tile-sub", sub)); return t; };
-  tiles.append(tile("Sequência", streak, streak === 1 ? "dia com meta batida" : "dias com meta batida", streak ? "good" : ""),
+  tiles.append(tile("Sequência", streak, streak === 1 ? "dia com o mínimo" : "dias seguidos com o mínimo", streak ? "good" : ""),
     tile("7 dias", fmtHM(week), "estudados"),
     tile("Metas", met + "/7", "batidas na semana"));
   sec.appendChild(tiles);
@@ -3878,7 +3913,7 @@ function staminaTasks() {
 function enterStamina(tab, focus) {
   if (!modAllowed("estamina")) { goHome(); return; }
   state.view = "est"; document.body.dataset.view = "est";
-  document.getElementById("crumb").textContent = "/ Estamina";
+  crumbSet("/ Estamina", "estamina");
   state.sdate = todayISO();
   state.stab = STAM_TABS.some(t => t.id === tab) ? tab : "est-hoje";
   history.replaceState(null, "", "#" + state.stab);
@@ -3906,13 +3941,13 @@ function renderStHoje(main) {
   bar.append(lab, di, el("span", "hint", iso === today ? "Hoje" : "Outro dia: ajuste os minutos com os botões de 5 min"));
   main.appendChild(bar);
 
-  const wk = Math.round(weekEq(iso)), goal = s.goals.weekMin, fmin = Math.floor(stKindSec(iso, "foco") / 60), streak = focusStreak(iso);
+  const wk = Math.round(weekEq(iso)), goal = s.goals.weekMin, fmin = Math.floor(stKindSec(iso, "foco") / 60), streak = modStreak("estamina", iso).n;
   const g = el("section", "guide");
   g.appendChild(el("h3", null, "Semana"));
   const tiles = el("div", "tiles tiles-3");
   tiles.append(stTile("Cardio", wk, "de " + goal + " min na semana", wk >= goal ? "good" : "", "st-week"),
     stTile("Foco", fmin, "de " + s.goals.focusMin + " min no dia", fmin >= s.goals.focusMin ? "good" : "", "st-focus"),
-    stTile("Sequência", streak, streak === 1 ? "dia de foco na meta" : "dias de foco na meta", streak ? "good" : ""));
+    stTile("Sequência", streak, streak === 1 ? "dia com o mínimo" : "dias seguidos com o mínimo", streak ? "good" : ""));
   g.appendChild(tiles);
   const pb = el("div", "goalbar"); const pf = el("span"); pf.style.width = Math.min(100, wk / goal * 100) + "%"; pf.dataset.live = "st-weekbar"; pb.appendChild(pf); g.appendChild(pb);
   g.appendChild(el("p", "note muted", "Cardio em minutos equivalentes (" + Math.floor(weekRaw(iso)) + " min no relógio nesta semana): os minutos vigorosos contam em dobro, como na recomendação da OMS. No 4x4, são os 16 min de tiros (40 min valem 56)."));
@@ -4214,7 +4249,7 @@ function gracaTasks() {
 function enterGraca(tab, focus) {
   if (!modAllowed("graca")) { goHome(); return; }
   state.view = "graca"; document.body.dataset.view = "graca";
-  document.getElementById("crumb").textContent = "/ Graça";
+  crumbSet("/ Graça", "graca");
   state.gdate = todayISO();
   state.gtab = GRACA_TABS.some(t => t.id === tab) ? tab : (grData().rituals.length ? "gr-hoje" : "gr-rituais");
   history.replaceState(null, "", "#" + state.gtab);
@@ -4245,12 +4280,12 @@ function renderGrHoje(main) {
   bar.append(lab, di, el("span", "hint", iso === today ? "Hoje" : "Outro dia: marque o que fez com os botões"));
   main.appendChild(bar);
 
-  const st = grDayStats(iso), streak = grStreak(iso), tsec = g.rituals.reduce((a, r) => a + grSec(iso, r.id), 0);
+  const st = grDayStats(iso), streak = modStreak("graca", iso).n, tsec = g.rituals.reduce((a, r) => a + grSec(iso, r.id), 0);
   const s = el("section", "guide"); s.appendChild(el("h3", null, "Dia"));
   const tiles = el("div", "tiles tiles-3");
   tiles.append(stTile("Feitos", st.done + "/" + st.need, st.need ? "rituais do dia" : "nada marcado para hoje", st.full ? "good" : ""),
     stTile("Tempo", fmtHM(tsec), "em oração no dia", "", "gr-daytime"),
-    stTile("Sequência", streak, streak === 1 ? "dia completo" : "dias completos", streak ? "good" : ""));
+    stTile("Sequência", streak, streak === 1 ? "dia com o mínimo" : "dias seguidos com o mínimo", streak ? "good" : ""));
   s.appendChild(tiles);
   const pb = el("div", "goalbar"); const pf = el("span"); pf.style.width = (st.need ? Math.min(100, st.done / st.need * 100) : 0) + "%"; pb.appendChild(pf); s.appendChild(pb);
   main.appendChild(s);
@@ -4340,8 +4375,8 @@ function renderGrProgress(main) {
   const wk = days.slice(-7), done7 = wk.reduce((a, r) => a + r.v, 0), need7 = wk.reduce((a, r) => a + r.goal, 0);
   const sec7 = wk.reduce((a, r) => a + g.rituals.reduce((b, x) => b + grSec(r.iso, x.id), 0), 0);
   const c = el("section", "guide"); c.appendChild(el("h3", null, "Últimos dias"));
-  const t1 = el("div", "tiles tiles-3"); const streak = grStreak(today);
-  t1.append(stTile("Sequência", streak, streak === 1 ? "dia completo" : "dias completos", streak ? "good" : ""),
+  const t1 = el("div", "tiles tiles-3"); const streak = modStreak("graca").n;
+  t1.append(stTile("Sequência", streak, streak === 1 ? "dia com o mínimo" : "dias seguidos com o mínimo", streak ? "good" : ""),
     stTile("7 dias", done7 + "/" + need7, "rituais feitos", need7 && done7 >= need7 ? "good" : ""),
     stTile("Tempo", fmtHM(sec7), "em 7 dias"));
   c.appendChild(t1);
@@ -5091,7 +5126,7 @@ function missoesTasks() {
 function enterMissoes(tab, focus) {
   if (!modAllowed("missoes")) { goHome(); return; }
   state.view = "ms"; document.body.dataset.view = "ms";
-  document.getElementById("crumb").textContent = "/ Missões";
+  crumbSet("/ Missões", "missoes");
   state.mdate = todayISO();
   state.mtab = MS_TABS.some(t => t.id === tab) ? tab : "ms-hoje";
   history.replaceState(null, "", "#" + state.mtab);
@@ -6723,7 +6758,7 @@ function finTasks() {
 function enterFin(tab) {
   state.view = "fin"; document.body.dataset.view = "fin";
   ofBanks = null; ofStatusErr = "";
-  document.getElementById("crumb").textContent = "/ Economia";
+  crumbSet("/ Economia", "financas");
   state.ftab = FIN_TABS.some(t => t.id === tab) ? tab : ((!fin.tx.length || fin.tx.some(t => t.status !== "done")) ? "fin-pendentes" : "fin-relatorio");
   history.replaceState(null, "", "#" + state.ftab);
   renderTabs(); renderFin(); window.scrollTo(0, 0);
@@ -8077,7 +8112,7 @@ function renderHome() {
   state.view = "home"; document.body.dataset.view = "home";
   ctMount();
   if (!HOME_TABS.some(t => t.id === state.htab)) state.htab = HOME_DEF;
-  document.getElementById("crumb").textContent = "";
+  crumbSet("", null);
   const sel = document.getElementById("tab-" + state.htab);
   if (!sel || !document.getElementById("tab-atributos") || sel.getAttribute("aria-selected") !== "true") renderTabs();
   const main = document.getElementById("main"); main.innerHTML = "";
@@ -8235,7 +8270,7 @@ function goHome() {
 
 function enterForca(tab) {
   state.view = "forca"; document.body.dataset.view = "forca";
-  document.getElementById("crumb").textContent = "/ Força";
+  crumbSet("/ Força", "forca");
   if (!profileId) { renderChooser(); window.scrollTo(0, 0); return; }
   state.date = todayISO();
   const dw = dayWorkout(todayISO(), strengthDay(todayISO()));
@@ -9392,6 +9427,7 @@ function xpCard() {
     bar.setAttribute("role", "img"); bar.setAttribute("aria-label", M.name + ": " + M.cur + " de " + M.need + " XP para o nível " + (M.lvl + 1));
     li.append(hd, bar, el("span", "xp-mod-s", M.cur.toLocaleString("pt-BR") + " / " + M.need.toLocaleString("pt-BR") + " XP" + (m ? " · " + xpModWhy(m) : "")));
     if (stTxt) li.appendChild(el("span", "xp-mod-st", stTxt));
+    { const S = modStreak(M.id), w = streakWhy(S); li.appendChild(el("span", "xp-mod-s xp-mod-seq" + (S.today ? " ok" : ""), "Sequência: " + streakDays(S.n) + " com o mínimo" + (w ? " · " + w : ""))); }
     if (st === "pend") { const pt = xpModPartial(M.id); if (pt) li.appendChild(el("span", "xp-mod-s", pt)); }
     // tocar no módulo entra nele, já no que falta (penalidade primeiro)
     const go = () => xpModGo(M.id);
@@ -10226,7 +10262,7 @@ function rtActRow(it, b, suf, running) {
 
 function enterRotina(tab) {
   state.view = "rotina"; document.body.dataset.view = "rotina";
-  document.getElementById("crumb").textContent = "/ Rotina";
+  crumbSet("/ Rotina", null);
   state.rtab = ROT_TABS.some(t => t.id === tab) ? tab : "rot-hoje";
   history.replaceState(null, "", "#" + state.rtab);
   renderTabs(); renderRotina(); window.scrollTo(0, 0);
@@ -11489,7 +11525,7 @@ function updateAcct() {
 }
 function enterConta() {
   state.view = "conta"; document.body.dataset.view = "conta";
-  document.getElementById("crumb").textContent = "/ Conta";
+  crumbSet("/ Conta", null);
   history.replaceState(null, "", "#conta");
   renderTabs(); renderConta(); window.scrollTo(0, 0);
 }

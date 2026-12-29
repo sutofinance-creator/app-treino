@@ -6067,6 +6067,7 @@ function loadFin() {
   fin.of = fin.of || {}; fin.rules = fin.rules || {}; fin.invest = fin.invest || { ops: [], quotes: {}, token: "" }; fin.invest.ops = fin.invest.ops || []; fin.invest.quotes = fin.invest.quotes || {}; fin.habit = fin.habit || {};
   Object.keys(fin.rules).forEach(k => { const r = fin.rules[k]; if (r && r.item && TX_UUID.test(r.item)) r.item = ""; if (r && Array.isArray(r.split)) r.split.forEach(p => { if (p.item && TX_UUID.test(p.item)) p.item = ""; }); });
   finStampTx(true);
+  try { invRepairSnaps(); } catch (e) {}
 }
 // added = dia em que o lançamento entrou no app; doneAt = dia em que foi classificado. Os de antes desta versão:
 // classificados contam como feitos no próprio dia; pendentes contam a partir de hoje.
@@ -6532,6 +6533,24 @@ function maybeAutoSync() {
    (montante = alocado + disponível) e o extrato da conta: transferências que entraram (aportes) e saíram (retiradas).
    O extrato dessa conta não entra nos gastos: compra de ativo, dividendo e taxa são movimentos internos. */
 function invOf() { const o = fin.invest.of = fin.invest.of || {}; o.snaps = o.snaps || {}; o.moves = o.moves || []; o.pos = o.pos || []; return o; }
+/* Foto sem ativos que é falha da busca: a última foto com ativos tinha valor, o saldo em conta não subiu nem metade disso
+   (não foi venda) e o total aportado não caiu metade disso (não foi saque). Devolve a última foto boa para repetir. */
+function invGap(o, day, alo, bal) {
+  if (alo > 0.01) return null;
+  const ks = Object.keys(o.snaps).filter(k => k < day).sort(); let k = ks.length - 1;
+  while (k >= 0 && !(o.snaps[ks[k]].alo > 1)) k--; if (k < 0) return null;
+  const pd = ks[k], p = o.snaps[pd], pb = p.bal != null ? p.bal : p.disp + (p.pend || 0);
+  const [a1, a0] = invAportOn([pd, day]);
+  if (bal - pb >= p.alo * 0.5) return null;
+  if (a1 != null && a0 != null && a1 - a0 >= p.alo * 0.5) return null;
+  return { day: p.stale || pd, alo: p.alo };
+}
+// conserta as fotos já gravadas com esse problema (o gráfico despencava para o saldo em conta)
+function invRepairSnaps() {
+  if (!fin || !fin.invest || !fin.invest.of || !fin.invest.of.snaps) return;
+  const o = invOf();
+  Object.keys(o.snaps).sort().forEach(d => { const x = o.snaps[d]; if (x.stale || !(x.alo <= 0.01)) return; const g = invGap(o, d, x.alo, x.bal != null ? x.bal : x.disp + (x.pend || 0)); if (g) { x.alo = g.alo; x.stale = g.day; } });
+}
 let invItems = null, invLoading = false;
 const r2 = v => Math.round(v * 100) / 100;
 function invItemName(it) {
@@ -6573,9 +6592,9 @@ async function syncInvest() {
     const it = o.itemId ? invItems.find(x => x.id === o.itemId) : null;
     if (o.itemId && !it) o.err = "A conexão escolhida não aparece mais (pode ter sido removida ou renovada no Meu Pluggy). Escolha de novo abaixo.";
     else if (it) {
-      const pos = (it.investments || []).filter(x => x.status !== "TOTAL_WITHDRAWAL" && typeof x.balance === "number" && x.balance !== 0);
+      let pos = (it.investments || []).filter(x => x.status !== "TOTAL_WITHDRAWAL" && typeof x.balance === "number" && x.balance !== 0);
       const cash = (it.accounts || []).filter(a => a.type !== "CREDIT" && typeof a.balance === "number");
-      const alo = pos.reduce((a, x) => a + x.balance, 0), bal = cash.reduce((a, x) => a + x.balance, 0), day = todayISO(), prevPos = (o.pos || []).slice();
+      let alo = pos.reduce((a, x) => a + x.balance, 0); const bal = cash.reduce((a, x) => a + x.balance, 0), day = todayISO(), prevPos = (o.pos || []).slice();
       const prevDay = o.at ? dayOfTs(new Date(o.at).getTime()) : day; // a compra percebida agora foi feita depois da última busca
       o.pos = pos.map(x => ({ name: x.name, code: x.code, type: x.type, subtype: x.subtype, balance: r2(x.balance), orig: invCost(x), date: x.date, qty: x.quantity, profit: x.amountProfit })).sort((a, b) => b.balance - a.balance);
       o.name = invItemName(it); o.at = new Date().toISOString(); o.err = it.error ? "A Pluggy avisou: " + it.error : "";
@@ -6589,12 +6608,20 @@ async function syncInvest() {
       });
       o.moves.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
       o.movesTo = tr.to || day; if (!o.movesFrom || from < o.movesFrom) o.movesFrom = from;
+      // a corretora às vezes manda a conta sem nenhum ativo: sem venda (o saldo não subiu) e sem saque (o aportado não caiu),
+      // é falha da busca. Mantém os ativos e o valor da última foto boa, e avisa.
+      const gap = invGap(o, day, alo, bal);
+      if (gap) {
+        o.pos = prevPos.length ? prevPos : (o.posGood || []); alo = gap.alo;
+        o.err = "A corretora mandou a conta sem nenhum ativo nesta atualização, sem venda nem saque no extrato. Mantive os ativos de " + fmtDate(gap.day).slice(0, 5) + ". Atualize de novo mais tarde.";
+      } else if (o.pos.length) o.posGood = o.pos;
       // compra feita e ainda não debitada (liquida em D+1/D+2): a corretora mostra o saldo em conta cheio, mas o ativo já
       // aparece no alocado. O disponível desconta o que ainda vai sair, como o "saldo projetado" da corretora.
       const A0 = invAportOn([day])[0];
-      invDetectBuys(o, prevPos, pos, day, { bal, A: A0, from: prevDay < day ? prevDay : day });
+      if (!gap) invDetectBuys(o, prevPos, pos, day, { bal, A: A0, from: prevDay < day ? prevDay : day });
       const pend = invPendingBuys(it, pos, o.moves, day, o, { bal, A: A0 }), pv = Math.min(bal, pend.reduce((a, x) => a + x.amount, 0));
       o.snaps[day] = { alo: r2(alo), disp: r2(bal - Math.max(0, pv)), bal: r2(bal), pend: r2(Math.max(0, pv)), pendL: pend, at: d.at || new Date().toISOString() };
+      if (gap) o.snaps[day].stale = gap.day;
     }
     saveFin(); return it || null;
   } catch (e) { o.err = "Não consegui buscar a conta de investimentos: " + e.message; saveFin(); throw e; }
@@ -7712,7 +7739,8 @@ function invEvoCard() {
     ] }));
   const first = Object.keys(o.snaps).sort()[0];
   card.appendChild(el("p", "hex-cap", "Linha cheia: o que há na conta de investimentos em cada dia (ativos + saldo disponível)." + (first && first > dates[0] ? " Ela começa em " + fmtDate(first).slice(0, 5) + ": o Open Finance informa só o saldo do dia, então o app guarda uma foto por dia a partir da conexão." : "") +
-    " Tracejada: tudo o que você transferiu para a corretora menos o que tirou de lá" + (o.base ? ", mais os aportes anteriores ao extrato" : "") + ". A distância entre as duas é o rendimento."));
+    " Tracejada: tudo o que você transferiu para a corretora menos o que tirou de lá" + (o.base ? ", mais os aportes anteriores ao extrato" : "") + ". A distância entre as duas é o rendimento."
+    + (() => { const st = dates.filter(d => o.snaps[d] && o.snaps[d].stale); return st.length ? " Em " + st.map(d => fmtDate(d).slice(0, 5)).join(", ") + " a corretora mandou a conta sem os ativos: o gráfico repete os ativos da última atualização boa." : ""; })()));
   return card;
 }
 /* ---------- Contas de investimento à mão (ex.: Binance, CM Capital) ----------

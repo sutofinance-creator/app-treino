@@ -1113,7 +1113,8 @@ function streakSim() {
       if (m.min) { x.n++; x.h[d] = { n: x.n, k: "ok" }; return; }
       if (d === today) { x.h[d] = { n: x.n, k: "open" }; return; }
       }
-      const w = weekStart(d), mo = d.slice(0, 7); x.wk[w] = (x.wk[w] || 0) + 1; x.mo[mo] = (x.mo[mo] || 0) + 1;
+      // os limites da semana e do mês só contam faltas a partir de COIN_FROM (antes não havia moeda para abonar)
+      if (d >= COIN_FROM) { const w = weekStart(d), mo = d.slice(0, 7); x.wk[w] = (x.wk[w] || 0) + 1; x.mo[mo] = (x.mo[mo] || 0) + 1; }
       miss.push(id);
     });
     miss.sort((a, b) => S[b].n - S[a].n).forEach(id => {
@@ -1170,7 +1171,7 @@ function renderTabs() {
     forca: { tabs: TABS, cur: state.tab, label: "Treinos do módulo Força", set: id => { state.tab = id; }, draw: () => renderMain() },
     intel: { tabs: INTEL_TABS, cur: state.itab, label: "Seções do módulo Inteligência", set: id => { state.itab = id; if (id === "estudo") state.idate = todayISO(); }, draw: () => renderIntel() },
     ms: { tabs: MS_TABS, cur: state.mtab, label: "Seções do módulo Missões", set: id => { state.mtab = id; if (id === "ms-hoje") state.mdate = todayISO(); msUI.confirm = null; msUI.open = null; msUI.closing = null; msUI.editing = null; msUI.waiting = null; msUI.timeEdit = null; kbUI.confirm = null; kbUI.editing = null; }, draw: () => renderMissoes() },
-    graca: { tabs: GRACA_TABS, cur: state.gtab, label: "Seções do módulo Graça", set: id => { state.gtab = id; if (id === "gr-hoje") state.gdate = todayISO(); grUI.confirm = null; }, draw: () => renderGraca() },
+    graca: { tabs: GRACA_TABS, cur: state.gtab, label: "Seções do módulo Graça", set: id => { state.gtab = id; if (id === "gr-hoje") state.gdate = todayISO(); grUI.confirm = null; grUI.timeEdit = null; }, draw: () => renderGraca() },
     est: { tabs: STAM_TABS, cur: state.stab, label: "Seções do módulo Estamina", set: id => { state.stab = id; if (id === "est-hoje") state.sdate = todayISO(); }, draw: () => renderStamina() },
     rotina: { tabs: ROT_TABS, cur: state.rtab, label: "Seções da Rotina", set: id => { state.rtab = id; }, draw: () => renderRotina() },
     fin: { tabs: FIN_TABS, cur: state.ftab, label: "Seções do módulo Economia", set: id => { state.ftab = id; finUI.open = null; finUI.confirm = null; finUI.msg = ""; }, draw: () => renderFin() }
@@ -1490,7 +1491,7 @@ function importBackup(file, msg) {
       if (data.graca && Array.isArray(data.graca.rituals)) {
         const gg = ensureGraca();
         data.graca.rituals.forEach(x => { if (!gg.rituals.some(y => y.id === x.id)) gg.rituals.push(x); });
-        Object.keys(data.graca.days || {}).forEach(d => { gg.days[d] = gg.days[d] || {}; Object.keys(data.graca.days[d] || {}).forEach(id => { const v = data.graca.days[d][id], cur = gg.days[d][id]; if (v && (!cur || (v.count || 0) > (cur.count || 0) || (v.sec || 0) > (cur.sec || 0))) gg.days[d][id] = v; }); });
+        Object.keys(data.graca.days || {}).forEach(d => { gg.days[d] = gg.days[d] || {}; Object.keys(data.graca.days[d] || {}).forEach(id => { const v = data.graca.days[d][id], cur = gg.days[d][id]; if (v && (!cur || ((v.ed || 0) >= (cur.ed || 0) && ((v.count || 0) > (cur.count || 0) || (v.sec || 0) > (cur.sec || 0))))) gg.days[d][id] = v; }); });
         saveGraca();
       }
       if (data.rotina && typeof data.rotina === "object" && (!rotina || (data.rotina.upd || 0) > (rotina.upd || 0))) { rotina = Object.assign({}, data.rotina); try { localStorage.setItem(ROT_KEY, JSON.stringify(rotina)); } catch (e) {} }
@@ -4228,7 +4229,7 @@ const GRACA_KEY = "stek-graca-v1";
 const GRACA_TABS = [{ id: "gr-hoje", label: "Hoje" }, { id: "gr-progresso", label: "Progresso" }, { id: "gr-rituais", label: "Rituais" }];
 const GR_SUGGEST = [["Rezar o Terço", 30, 1, [0, 1, 2, 3, 4, 5, 6]], ["Leitura da Bíblia", 15, 1, [0, 1, 2, 3, 4, 5, 6]], ["Oração da manhã", 10, 1, [0, 1, 2, 3, 4, 5, 6]]];
 let graca = null;
-const grUI = { msg: "", confirm: null, draft: null, edit: null, newOpen: false };
+const grUI = { msg: "", confirm: null, draft: null, edit: null, newOpen: false, timeEdit: null };
 let grLastLeft = null;
 
 function loadGraca() {
@@ -4297,6 +4298,54 @@ function grStop(finish, silent) {
 }
 function settleGraca() { return false; } // não para mais sozinho
 
+/* Ajustar o tempo de um ritual num dia (ex.: esqueceu o cronômetro ligado). "sec" é o total do dia. Quando diminui, a diferença
+   sai da vez mais longa (terminada ou pausada) e da sessão mais longa do histórico, para a Rotina não aprender o tempo errado.
+   rec.ed = quando foi ajustado à mão: na sincronização vale o ajuste mais recente, não o maior tempo. */
+function grSetTime(iso, rid, sec) {
+  const t = grData().timer; if (t && t.rid === rid && t.day === iso) grStop(false, true);
+  const rec = grRecW(iso, rid), diff = Math.round(sec) - (rec.sec || 0);
+  rec.sec = Math.round(sec); rec.ed = Date.now();
+  if (diff < 0) {
+    const v = (rec.occ || []).concat(rec.cur || 0); let left = -diff;
+    while (left > 0) { const i = v.indexOf(Math.max(...v)), c = Math.min(left, v[i]); if (!(c > 0)) break; v[i] -= c; left -= c; }
+    rec.cur = Math.min(v.pop(), rec.sec);
+    if (rec.occ) { rec.occ = v.filter(x => x >= 30); if (!rec.occ.length) delete rec.occ; }
+    if (!actlog) loadActLog();
+    left = -diff * 1000;
+    actlog.s.filter(x => x.k === "gr:" + rid && dayOfTs(x.a) === iso).sort((x, y) => (y.b - y.a) - (x.b - x.a)).forEach(x => {
+      const c = Math.min(left, x.b - x.a); if (c <= 0) return;
+      x.b -= c; x.e = rec.ed; left -= c;
+    });
+    saveActLog();
+  } else if (diff > 0) {
+    if (rec.cur) rec.cur += diff; else if (rec.occ && rec.occ.length) rec.occ[rec.occ.length - 1] += diff;
+  }
+  saveGraca();
+}
+function grTimeForm(r, iso) {
+  const ed = grUI.timeEdit, tot = grSec(iso, r.id), t = grData().timer, running = !!(t && t.rid === r.id && t.day === iso);
+  const dia = iso === todayISO() ? "hoje" : fmtDate(iso).slice(0, 5);
+  const box = el("div", "add-box"); box.id = "gr-timebox-" + r.id;
+  box.appendChild(el("p", "plan-t", "Ajustar o tempo de " + dia));
+  const f = el("div", "field"), l = el("label", null, "Tempo total do ritual no dia"), i = el("input");
+  l.htmlFor = "gr-timein-" + r.id; i.id = "gr-timein-" + r.id; i.autocomplete = "off"; i.placeholder = "Ex.: 20 ou 1h20";
+  i.value = ed.v || ""; i.addEventListener("input", () => { ed.v = i.value; });
+  f.append(l, i); box.appendChild(f);
+  box.appendChild(el("p", "note muted", "Registrado: " + fmtHM(tot) + ". Coloque o tempo que você levou de verdade, em minutos ou como 1h20." + (running ? " O cronômetro será pausado." : "")));
+  const msg = el("p", "note"), b = el("div", "btns");
+  const ok = el("button", "btn", "Salvar"); ok.type = "button"; ok.id = "gr-timeok-" + r.id;
+  const save = () => {
+    const min = parseDurMin(i.value);
+    if (min == null || min > 24 * 60) { flash(msg, "Não entendi o tempo. Use minutos (ex.: 20) ou horas e minutos (ex.: 1h20).", "err"); return; }
+    grSetTime(iso, r.id, min * 60);
+    grUI.timeEdit = null; grUI.msg = r.name + ": tempo de " + dia + " ajustado para " + fmtHM(min * 60) + "."; renderGraca();
+  };
+  ok.addEventListener("click", save); i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+  const cc = el("button", "btn ghost", "Cancelar"); cc.type = "button"; cc.id = "gr-timecancel-" + r.id; cc.addEventListener("click", () => { grUI.timeEdit = null; renderGraca(); });
+  b.append(ok, cc); box.append(b, msg);
+  return box;
+}
+
 /* ---------- pendências da tela inicial ---------- */
 function gracaTasks() {
   const iso = todayISO(), g = grData();
@@ -4340,7 +4389,7 @@ function renderGrHoje(main) {
   const bar = el("div", "datebar");
   const lab = el("label", null, "Dia"); lab.htmlFor = "gr-date";
   const di = el("input"); di.type = "date"; di.id = "gr-date"; di.value = iso;
-  di.addEventListener("change", () => { if (di.value) { state.gdate = di.value; renderGraca(); } });
+  di.addEventListener("change", () => { if (di.value) { state.gdate = di.value; grUI.timeEdit = null; renderGraca(); } });
   bar.append(lab, di, el("span", "hint", iso === today ? "Hoje" : "Outro dia: marque o que fez com os botões"));
   main.appendChild(bar);
 
@@ -4379,7 +4428,7 @@ function grCard(r, n, iso, scheduled) {
 
   const trow = el("div", "timer-row" + (running ? " running" : ""));
   // rodando ou pausado: o tempo da vez atual (cronômetro); parado: o total do dia
-  const td = el("span", "timer", fmtHMS(running || rec.cur ? grCurSec(iso, r.id) : grSec(iso, r.id))); td.id = "gr-tmr-" + r.id; if (running) { td.dataset.live = "gr-time"; td.dataset.rid = r.id; }
+  const td = el("span", "timer", fmtHMS(running || (rec.cur && iso === today) ? grCurSec(iso, r.id) : grSec(iso, r.id))); td.id = "gr-tmr-" + r.id; if (running) { td.dataset.live = "gr-time"; td.dataset.rid = r.id; }
   const tb = el("div", "timer-btns");
   if (iso === today) {
     const go = el("button", "btn" + (running ? " stop" : ""), running ? "Pausar" : (rec.cur ? "Continuar" : "Iniciar")); go.type = "button"; go.id = "gr-go-" + r.id;
@@ -4398,6 +4447,13 @@ function grCard(r, n, iso, scheduled) {
 
   if (running) card.appendChild(el("p", "ex-note", "Cronômetro rodando. Toque em Concluir quando terminar: o tempo fica guardado e a Rotina aprende quanto este ritual leva."));
   else if (rec.cur && iso === today) card.appendChild(el("p", "ex-note", "Pausado em " + fmtMS(rec.cur) + ". Toque em Continuar para seguir ou em Concluir se já terminou."));
+
+  if (grUI.timeEdit && grUI.timeEdit.rid === r.id && grUI.timeEdit.iso === iso) card.appendChild(grTimeForm(r, iso));
+  else if (iso <= today) {
+    const a = el("button", "linkbtn ms-timebtn", "Ajustar tempo"); a.type = "button"; a.id = "gr-timebtn-" + r.id;
+    a.addEventListener("click", () => { grUI.timeEdit = { rid: r.id, iso, v: "" }; renderGraca(); const n = document.getElementById("gr-timein-" + r.id); if (n) { n.scrollIntoView({ block: "center" }); n.focus(); } });
+    card.appendChild(a);
+  }
 
   const line = el("div", "meta");
   line.append(el("span", "presc", Math.min(c, 99) + " de " + need + (need === 1 ? " vez" : " vezes")),
@@ -11514,7 +11570,7 @@ function mergeKey(k, a, b) {
     if (!Array.isArray(L.rituals)) return b; if (!Array.isArray(R.rituals)) return a;
     const out = Object.assign({}, L, R, { rituals: R.rituals.slice(), days: Object.assign({}, R.days) });
     L.rituals.forEach(x => { if (!out.rituals.some(y => y.id === x.id)) out.rituals.push(x); });
-    Object.keys(L.days || {}).forEach(d => { const day = Object.assign({}, out.days[d]); Object.keys(L.days[d] || {}).forEach(id => { const l = L.days[d][id], r = day[id]; if (!r) day[id] = l; else day[id] = Object.assign({ sec: Math.max(r.sec || 0, l.sec || 0), count: Math.max(r.count || 0, l.count || 0), cur: r.cur || 0 }, (r.occ || l.occ) ? { occ: (r.occ || []).length >= (l.occ || []).length ? r.occ : l.occ } : {}); }); out.days[d] = day; });
+    Object.keys(L.days || {}).forEach(d => { const day = Object.assign({}, out.days[d]); Object.keys(L.days[d] || {}).forEach(id => { const l = L.days[d][id], r = day[id]; if (!r) day[id] = l; else if ((l.ed || 0) !== (r.ed || 0)) day[id] = Object.assign({}, (l.ed || 0) > (r.ed || 0) ? l : r, { count: Math.max(r.count || 0, l.count || 0) }); else day[id] = Object.assign(r.ed ? { ed: r.ed } : {}, { sec: Math.max(r.sec || 0, l.sec || 0), count: Math.max(r.count || 0, l.count || 0), cur: r.cur || 0 }, (r.occ || l.occ) ? { occ: (r.occ || []).length >= (l.occ || []).length ? r.occ : l.occ } : {}); }); out.days[d] = day; });
     out.timer = R.timer || L.timer || null;
     return JSON.stringify(out);
   }

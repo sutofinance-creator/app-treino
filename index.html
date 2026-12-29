@@ -1073,14 +1073,24 @@ function setStatus(text, cls) { const el = document.getElementById("status"); el
    - falta num módulo com sequência em andamento gasta 1 moeda e a sequência não quebra (o dia abonado não soma);
    - só abona se for a 1ª falta do módulo na semana (segunda a domingo) e até a 4ª falta do módulo no mês; sem moeda, quebra;
    - faltas de vários módulos no mesmo dia: as moedas vão primeiro para a sequência mais longa;
-   - ganha 1 moeda no dia com 100% em todos os módulos e nenhuma penalidade pendente (não pode sobrar nada). */
+   - ganha 1 moeda no dia com 100% em todos os módulos e nenhuma penalidade pendente (não pode sobrar nada).
+   Força: são 5 treinos por semana, então a sequência olha o treino feito (o mínimo do treino), não o calendário.
+   Dia sem treino é folga; só vira falta se for o 3º dia sem treino na semana (segunda a domingo) ou o 2º dia seguido sem treino. */
+const F_REST_WEEK = 2;
+// treinou no dia: treino registrado com o mínimo de exercícios (Metas), em qualquer dia, marcado no calendário ou não
+function fTrainedOk(iso) {
+  if (!profileId) return false;
+  const rec = (state.logs[iso] && state.logs[iso].e) || {}; if (!Object.keys(rec).length) return false;
+  const w = dayWorkoutDone(iso); if (!w) return hasEntries(iso);
+  return w.ex.filter(x => exerciseDone(rec[x.id])).length / (w.ex.length || 1) >= forcaOk(iso);
+}
 const COIN_FROM = "2026-12-28", COIN_START = 4, COIN_WEEK = 1, COIN_MONTH = 4;
 var streakMemo = null;
 function streakSim() {
   const today = todayISO();
   if (streakMemo && streakMemo.today === today && Date.now() - streakMemo.at < 5000) return streakMemo;
   const st = xpStarts(), ids = Object.keys(XP_NAMES).filter(id => st[id]);
-  const S = {}; ids.forEach(id => { S[id] = { n: 0, used: 0, h: {}, wk: {}, mo: {} }; });
+  const S = {}; ids.forEach(id => { S[id] = { n: 0, used: 0, h: {}, wk: {}, mo: {}, rw: {}, off: null }; });
   let coins = COIN_START, prev = null; const log = [];
   let d = ids.reduce((a, id) => !a || st[id] < a ? st[id] : a, null);
   for (let g = 0; d && d <= today && g < 1500; d = addDaysISO(d, 1), g++) {
@@ -1091,9 +1101,17 @@ function streakSim() {
       if (!m || m.txt == null) return;
       mods.push(Object.assign({ id, name: XP_NAMES[id] }, m));
       const x = S[id];
+      if (id === "forca") {
+        if (fTrainedOk(d)) { x.n++; x.h[d] = { n: x.n, k: "ok" }; return; }
+        const rw = weekStart(d); x.rw[rw] = (x.rw[rw] || 0) + 1;
+        const free = x.rw[rw] <= F_REST_WEEK && x.off !== addDaysISO(d, -1); x.off = d;
+        if (d === today) { x.h[d] = { n: x.n, k: free ? "restopen" : "open" }; return; }
+        if (free) { x.h[d] = { n: x.n, k: "rest" }; return; }
+      } else {
       if (m.none) { x.h[d] = { n: x.n, k: "none" }; return; }
       if (m.min) { x.n++; x.h[d] = { n: x.n, k: "ok" }; return; }
       if (d === today) { x.h[d] = { n: x.n, k: "open" }; return; }
+      }
       const w = weekStart(d), mo = d.slice(0, 7); x.wk[w] = (x.wk[w] || 0) + 1; x.mo[mo] = (x.mo[mo] || 0) + 1;
       miss.push(id);
     });
@@ -1121,13 +1139,13 @@ function modStreak(id, iso) {
   let h = x.h[end];
   if (!h) { for (let d = addDaysISO(end, -1), g = 0; g < 60; d = addDaysISO(d, -1), g++) if (x.h[d]) { h = Object.assign({}, x.h[d], { k: "carry" }); break; } }
   if (!h) return out;
-  out.n = h.n; out.today = h.k === "ok"; out.open = h.k === "open"; out.none = h.k === "none"; out.coin = h.k === "coin";
+  out.n = h.n; out.today = h.k === "ok"; out.open = h.k === "open"; out.none = h.k === "none" || h.k === "rest"; out.coin = h.k === "coin"; out.rest = h.k === "restopen";
   if (end === today) out.used = x.used;
   return out;
 }
 function coinToday() { const X = streakSim(), t = todayISO(); return X.log.some(e => e.d === t && e.v > 0); }
 function streakDays(n) { return n + (n === 1 ? " dia" : " dias"); }
-function streakWhy(S) { return (S.today ? "hoje já conta" : S.open ? "falta o mínimo de hoje" : S.none ? "hoje sem mínimo" : "") + (S.used ? (S.today || S.open || S.none ? " · " : "") + S.used + (S.used === 1 ? " falta abonada" : " faltas abonadas") : ""); }
+function streakWhy(S) { return (S.today ? "hoje já conta" : S.open ? "falta o mínimo de hoje" : S.rest ? "hoje pode ser folga" : S.none ? "hoje sem mínimo" : "") + (S.used ? (S.today || S.open || S.rest || S.none ? " · " : "") + S.used + (S.used === 1 ? " falta abonada" : " faltas abonadas") : ""); }
 var crumbMod = null, crumbT = 0;
 function crumbSet(label, id) { const c = document.getElementById("crumb"); c.textContent = label; crumbMod = id || null; crumbSeq(); }
 function crumbSeq() {
